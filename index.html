@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>Claude Migration Utility</title>
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div class="app">
+      <header class="titlebar">
+        <img class="titlebar-icon" src="/src/assets/app-icon.svg" alt="" width="28" height="28" />
+        <div class="titlebar-text">
+          <h1>Claude Migration Utility</h1>
+          <p>Move your complete Claude setup to another Windows PC</p>
+        </div>
+        <button class="icon-button" id="about-button" type="button" title="About (F1)"
+                data-status="Show version and developer information">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+            <rect x="11" y="10.5" width="2" height="7" rx="1" fill="currentColor" />
+            <circle cx="12" cy="7.5" r="1.25" fill="currentColor" />
+          </svg>
+          <span>About</span>
+        </button>
+      </header>
+
+      <main class="content">
+        <section class="modes">
+          <article class="mode-card" data-status="Backup: scan this PC and save its Claude environment into one file">
+            <div class="mode-icon backup" aria-hidden="true">
+              <svg viewBox="0 0 48 48" width="44" height="44">
+                <rect x="6" y="26" width="36" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="3" />
+                <path d="M24 6v20M16 18l8 8 8-8" fill="none" stroke="currentColor" stroke-width="3"
+                      stroke-linecap="round" stroke-linejoin="round" />
+                <circle cx="35" cy="34" r="2" fill="currentColor" />
+              </svg>
+            </div>
+            <h2>Backup</h2>
+            <p class="mode-sub">On this (old) PC</p>
+            <ul>
+              <li>Standing instructions, skills, settings and session history</li>
+              <li>Claude Desktop configuration and MCP servers</li>
+              <li>Your project folders and shared assets</li>
+              <li>List of developer tools to reinstall</li>
+            </ul>
+            <button class="primary" type="button" disabled title="Planned for version 0.2.0">Start backup</button>
+          </article>
+
+          <article class="mode-card" data-status="Restore: open a backup file and rebuild the Claude environment on this PC">
+            <div class="mode-icon restore" aria-hidden="true">
+              <svg viewBox="0 0 48 48" width="44" height="44">
+                <rect x="6" y="26" width="36" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="3" />
+                <path d="M24 26V6M16 14l8-8 8 8" fill="none" stroke="currentColor" stroke-width="3"
+                      stroke-linecap="round" stroke-linejoin="round" />
+                <circle cx="35" cy="34" r="2" fill="currentColor" />
+              </svg>
+            </div>
+            <h2>Restore</h2>
+            <p class="mode-sub">On the new PC</p>
+            <ul>
+              <li>Installs missing tools (Node.js, pnpm, Rust, Git …)</li>
+              <li>Maps old drives and user names to the new PC</li>
+              <li>Keeps a rollback copy with one-click undo</li>
+              <li>Verifies every file after restoring</li>
+            </ul>
+            <button class="primary" type="button" disabled title="Planned for version 0.3.0">Start restore</button>
+          </article>
+        </section>
+        <p class="note" data-status="Version 0.0.1 sets up the application; backup and restore follow in the next versions">
+          This first version sets up the application. Backup arrives in v0.2.0 and Restore in v0.3.0.
+        </p>
+      </main>
+
+      <footer class="statusbar">
+        <span id="status-message">Ready</span>
+        <span id="status-version">Vidyasagar Academy</span>
+      </footer>
+    </div>
+
+    <div class="context-menu" id="context-menu" role="menu" hidden>
+      <button type="button" role="menuitem" data-action="about" data-status="Show version and developer information">About Claude Migration Utility<kbd>F1</kbd></button>
+      <hr />
+      <button type="button" role="menuitem" data-action="website" data-status="Open https://vsa.edu.in/software/ in your browser">Visit website</button>
+      <button type="button" role="menuitem" data-action="email" data-status="Write to softinquiry@vsa.edu.in">Send e-mail</button>
+    </div>
+
+    <dialog class="about" id="about-dialog" aria-labelledby="about-title">
+      <div class="about-body">
+        <img class="about-logo" src="/src/assets/vsa-logo.png" alt="Vidyasagar Academy logo" width="132" height="132" />
+        <div class="about-text">
+          <h2 id="about-title">Claude Migration Utility</h2>
+          <p class="about-version" id="about-version">Version …</p>
+          <p class="about-label">Developed by</p>
+          <p id="about-developers">…</p>
+          <p class="about-label">for</p>
+          <p id="about-organization">…</p>
+          <p class="about-links">
+            <a href="#" id="about-website" data-status="Open the academy website in your browser">…</a><br />
+            <a href="#" id="about-email" data-status="Write an e-mail to the academy">…</a>
+          </p>
+          <p class="about-copyright" id="about-copyright"></p>
+        </div>
+      </div>
+      <div class="about-actions">
+        <button class="primary" type="button" id="about-close" autofocus>OK</button>
+      </div>
+    </dialog>
+  </body>
+</html>

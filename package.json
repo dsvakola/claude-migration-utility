@@ -1,0 +1,24 @@
+{
+  "name": "claude-migration-utility",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Back up the Claude environment of one Windows PC and restore it on another.",
+  "author": "Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar, Vidyasagar Academy",
+  "homepage": "https://vsa.edu.in/software/",
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16"
+  }
+}

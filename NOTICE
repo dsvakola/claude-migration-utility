@@ -1,0 +1,30 @@
+Claude Migration Utility
+Copyright (c) 2026 Vidyasagar Academy. Licensed under the GNU GPL v3.
+
+Developed by Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar,
+for Vidyasagar Academy.
+
+Website: https://vsa.edu.in/software/
+E-mail:  softinquiry@vsa.edu.in
+
+Trademarks
+----------
+"Claude" is a trademark of Anthropic, PBC. Claude Migration Utility is an
+independent application by Vidyasagar Academy. It is not affiliated with,
+sponsored by or endorsed by Anthropic. The name is used only to describe
+the software that this utility backs up and restores.
+
+Third-party software
+--------------------
+This application is built with the following open-source components,
+each used under its own licence:
+
+- Tauri (https://tauri.app) - MIT or Apache-2.0
+- tauri-plugin-opener - MIT or Apache-2.0
+- serde, serde_json - MIT or Apache-2.0
+- thiserror - MIT or Apache-2.0
+- @tauri-apps/api - MIT or Apache-2.0
+- Microsoft Edge WebView2 Runtime - Microsoft software licence terms
+
+The complete list of Rust dependencies and their licences can be produced
+with "cargo tree" in the src-tauri folder.
