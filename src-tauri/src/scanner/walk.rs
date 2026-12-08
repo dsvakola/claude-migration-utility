@@ -76,6 +76,16 @@ impl<'a> Progress<'a> {
         Ok(())
     }
 
+    /// Marks a visited folder during a search: checks for cancel and reports
+    /// the location now and then.
+    pub fn visit(&mut self, at: &Path) -> Result<(), Cancelled> {
+        self.check()?;
+        if self.last.elapsed() >= EMIT_EVERY {
+            self.report(at);
+        }
+        Ok(())
+    }
+
     fn report(&mut self, at: &Path) {
         (self.emit)(&Snapshot {
             step: self.step,

@@ -6,7 +6,7 @@
 
 A portable Windows application that backs up the complete Claude environment of one PC into a single file and restores it on a clean Windows 10/11 PC, so that Claude Desktop, Claude Code, your projects, skills, standing instructions and settings work exactly as before.
 
-**Version:** 0.1.0 (scanner; backup and restore follow in the next versions)
+**Version:** 0.1.1 (scanner; backup and restore follow in the next versions)
 
 ## What it will move
 
@@ -15,7 +15,7 @@ A portable Windows application that backs up the complete Claude environment of 
 | Claude Code user folder (settings, CLAUDE.md, skills, agents, commands, plugins, hooks, session history) | `%USERPROFILE%\.claude\` |
 | Claude Code global state (MCP servers, project trust) | `%USERPROFILE%\.claude.json` |
 | Claude Desktop configuration and extensions | `%APPDATA%\Claude\` (or the Microsoft Store package folder) |
-| Project folders and shared assets | Detected from history, plus folders you add |
+| Project folders and shared assets | Detected from history and by searching every local drive (copies and old backups are listed but left unticked), plus folders you add |
 | Developer tools (Node.js, pnpm, Rust, Git, …) | Reinstalled on the new PC with winget |
 | Git identity and selected environment variables | Optional |
 
@@ -27,6 +27,7 @@ Sign-in tokens and API keys are excluded by default. They can be included only i
 |---------|---------|
 | 0.0.1 | Project set-up, About box, status bar |
 | 0.1.0 | Scanner with tree view and sizes |
+| 0.1.1 | Project search on every local drive |
 | 0.2.0 | Backup engine with verification |
 | 0.3.0 | Restore with path mapping, rollback and undo |
 | 0.4.0 | Prerequisite installer (winget) |

@@ -1,5 +1,6 @@
 //! Finds everything that makes up the Claude environment on this PC.
 
+pub mod drives;
 pub mod projects;
 pub mod registry;
 pub mod rules;
@@ -150,8 +151,11 @@ pub struct Roots {
     pub appdata: PathBuf,
     pub local_appdata: PathBuf,
     pub extra_paths: Vec<String>,
-    /// Detect installed tools and user environment variables.
+    /// Detect installed tools and user environment variables, and search
+    /// every local drive for projects.
     pub system: bool,
+    /// Folders searched for projects when `system` is false (tests).
+    pub search_roots: Vec<PathBuf>,
 }
 
 impl Roots {
@@ -163,6 +167,7 @@ impl Roots {
             local_appdata: get("LOCALAPPDATA")?,
             extra_paths,
             system: true,
+            search_roots: Vec::new(),
         })
     }
 }
@@ -349,8 +354,14 @@ fn projects_group(
     skip_under: &[PathBuf],
     p: &mut Progress<'_>,
 ) -> Result<ScanGroup, Cancelled> {
+    let drives = if roots.system {
+        drives::local_drives()
+    } else {
+        roots.search_roots.clone()
+    };
+    let on_disk = drives::search(&drives, &roots.home, skip_under, p)?;
     let mut items = Vec::new();
-    for d in projects::detect(&roots.home, claude_json, skip_under) {
+    for d in projects::detect(&roots.home, claude_json, skip_under, &on_disk) {
         let path_text = d.path.display().to_string();
         let mut item = ScanItem::new(
             id("projects", &d.path),
@@ -378,6 +389,10 @@ fn projects_group(
             None => {
                 item.apply(walk::measure(&d.path, &rules::project_excluded_dir, p)?);
                 let mut note = match d.sessions {
+                    0 if d.on_disk => {
+                        "Found on disk (has CLAUDE.md, .claude or .mcp.json); no sessions"
+                            .to_string()
+                    }
                     0 => "Project folder".to_string(),
                     1 => "1 session".to_string(),
                     n => format!("{n} sessions"),
@@ -397,6 +412,23 @@ fn projects_group(
                 if !item.excluded_names.is_empty() {
                     note.push_str(&format!("; skips {}", item.excluded_names.join(", ")));
                 }
+                // Copies and old backups are listed but left unticked.
+                let flag = if let Some(main) = &d.copy_of {
+                    Some(if d.same_date {
+                        format!("Duplicate of {main} (same file dates; tick the one you use)")
+                    } else {
+                        format!("Older copy of {main}")
+                    })
+                } else if d.backup {
+                    Some("Looks like a backup copy".to_string())
+                } else {
+                    None
+                };
+                if let Some(flag) = flag {
+                    item.advice = Advice::Optional;
+                    item.selected = false;
+                    note = format!("{flag}; {note}");
+                }
                 item.note = note;
             }
         }
@@ -405,7 +437,7 @@ fn projects_group(
     Ok(ScanGroup {
         id: "projects",
         label: "Project folders",
-        description: "Folders used with Claude Code. Rebuildable folders such as node_modules and target are skipped".into(),
+        description: "Folders used with Claude, from your history and from a search of every local drive. Rebuildable folders such as node_modules and target are skipped".into(),
         items,
     })
 }
@@ -707,6 +739,7 @@ mod tests {
             local_appdata: t.path().join("home/AppData/Local"),
             extra_paths: extra,
             system: false,
+            search_roots: vec![t.path().join("work")],
         }
     }
 

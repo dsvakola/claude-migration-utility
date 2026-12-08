@@ -24,6 +24,32 @@ pub struct Detected {
     pub moved_from: Vec<String>,
     /// Other folders with the same name that may be copies of this one.
     pub other_copies: Vec<String>,
+    /// Found by searching the drives (not only from history).
+    pub on_disk: bool,
+    /// Set when this folder is an extra copy of another project (listed so
+    /// the user can choose, but not selected by default).
+    pub copy_of: Option<String>,
+    /// The copy's newest file has the same date as the main folder's, so
+    /// neither can be called older.
+    pub same_date: bool,
+    /// The folder looks like an old backup rather than a working project.
+    pub backup: bool,
+}
+
+/// True for folders that look like a backup rather than a working project:
+/// a copied user profile (it holds a `.claude.json` file or a
+/// `.claude\projects` folder), or, for folders never used in a session, a
+/// path part containing "backup".
+pub fn looks_like_backup(path: &Path, sessions: u32) -> bool {
+    sessions == 0
+        && path.components().any(|c| {
+            c.as_os_str()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("backup")
+        })
+        || path.join(".claude.json").is_file()
+        || path.join(".claude").join("projects").is_dir()
 }
 
 /// Normalises a path to Windows form: back-slashes, upper-case drive letter,
@@ -117,6 +143,7 @@ pub fn detect(
     home: &Path,
     claude_json: Option<&serde_json::Value>,
     skip_under: &[PathBuf],
+    on_disk: &[PathBuf],
 ) -> Vec<Detected> {
     let claude_dir = home.join(".claude");
     let home_key = key(&home.to_string_lossy());
@@ -140,6 +167,12 @@ pub fn detect(
     for (k, (norm, count)) in sessions_by_folder(&claude_dir) {
         let entry = found.entry(k).or_insert((norm, 0));
         entry.1 = entry.1.saturating_add(count);
+    }
+
+    let disk_keys: Vec<String> = on_disk.iter().map(|p| key(&p.to_string_lossy())).collect();
+    for p in on_disk {
+        let norm = normalize(&p.to_string_lossy());
+        found.entry(key(&norm)).or_insert((norm, 0));
     }
 
     let mut list: Vec<(String, String, u32)> = found
@@ -169,6 +202,7 @@ pub fn detect(
             parent.sessions = parent.sessions.saturating_add(sessions);
             continue;
         }
+        let on_disk = disk_keys.contains(&k);
         out.push((
             k,
             Detected {
@@ -178,10 +212,18 @@ pub fn detect(
                 issue,
                 moved_from: Vec::new(),
                 other_copies: Vec::new(),
+                on_disk,
+                copy_of: None,
+                same_date: false,
+                backup: false,
             },
         ));
     }
     resolve_moved(&mut out);
+    list_copies(&mut out);
+    for (_, d) in out.iter_mut() {
+        d.backup = d.issue.is_none() && looks_like_backup(&d.path, d.sessions);
+    }
     let mut result: Vec<Detected> = out.into_iter().map(|(_, d)| d).collect();
     result.sort_by(|a, b| {
         (a.issue.is_some(), a.path.to_string_lossy().to_lowercase())
@@ -218,6 +260,61 @@ fn newest_change(dir: &Path) -> std::time::SystemTime {
         }
     }
     newest
+}
+
+/// Lists every other copy of a project as an item of its own, so the user
+/// sees all of them and can choose which to back up.
+fn list_copies(out: &mut Vec<(String, Detected)>) {
+    let mut added: Vec<(String, Detected)> = Vec::new();
+    for (_, d) in out.iter() {
+        let main = normalize(&d.path.to_string_lossy());
+        for copy in &d.other_copies {
+            let ck = key(copy);
+            // Already listed (found on disk): marked below.
+            if out.iter().chain(added.iter()).any(|(k, _)| *k == ck) {
+                continue;
+            }
+            added.push((
+                ck,
+                Detected {
+                    path: PathBuf::from(copy),
+                    sessions: 0,
+                    nested: Vec::new(),
+                    issue: None,
+                    moved_from: Vec::new(),
+                    other_copies: Vec::new(),
+                    on_disk: false,
+                    copy_of: Some(main.clone()),
+                    same_date: false,
+                    backup: false,
+                },
+            ));
+        }
+    }
+    // Copies that were already listed are marked as copies too.
+    let marks: Vec<(String, String)> = out
+        .iter()
+        .flat_map(|(_, d)| {
+            let main = normalize(&d.path.to_string_lossy());
+            d.other_copies
+                .iter()
+                .map(move |c| (key(c), main.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (k, d) in out.iter_mut() {
+        if d.sessions == 0
+            && let Some((_, main)) = marks.iter().find(|(ck, _)| ck == k)
+        {
+            d.copy_of = Some(main.clone());
+        }
+    }
+    out.extend(added);
+    for (_, d) in out.iter_mut() {
+        if let Some(main) = &d.copy_of {
+            d.same_date = newest_change(&d.path) == newest_change(Path::new(main));
+        }
+    }
 }
 
 /// A missing project is often a folder that was moved, for example from
@@ -328,7 +425,7 @@ mod tests {
         session(&t, "alpha", "two", &alpha.to_string_lossy());
         session(&t, "beta", "one", &beta.to_string_lossy());
 
-        let found = detect(&home, Some(&claude_json), &[desktop]);
+        let found = detect(&home, Some(&claude_json), &[desktop], &[]);
         let names: Vec<String> = found
             .iter()
             .map(|d| {
@@ -360,7 +457,7 @@ mod tests {
         let claude_json = serde_json::json!({ "projects": {
             s(&kept): {}, s(&dup_new): {}, s(&old_edita): {}, s(&old_nine): {}
         }});
-        let found = detect(&home, Some(&claude_json), &[]);
+        let found = detect(&home, Some(&claude_json), &[], &[]);
         assert_eq!(found.len(), 3, "old NineZip merged into new NineZip");
         assert!(found.iter().all(|d| d.issue.is_none()));
         let edita = found.iter().find(|d| d.path == moved_new).expect("Edita");
@@ -373,8 +470,72 @@ mod tests {
     }
 
     #[test]
+    fn copies_and_backups_are_listed_but_flagged() {
+        let t = TempDir::new("projects-copies");
+        let home = t.dir("home");
+        let a_kept = t.dir("a/Kept");
+        let b_kept = t.dir("b/Kept2");
+        t.file("a/Edita/old.txt", 1);
+        t.file("b/Edita/new.txt", 1);
+        let old_file = fs::File::options()
+            .write(true)
+            .open(t.path().join("a/Edita/old.txt"))
+            .expect("open");
+        old_file
+            .set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400),
+            )
+            .expect("set time");
+        drop(old_file);
+        let s = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let claude_json = serde_json::json!({ "projects": {
+            s(&a_kept): {}, s(&b_kept): {}, s(&t.path().join("old/Edita")): {}
+        }});
+        t.file("Old Backup 2025/Proj/CLAUDE.md", 1);
+        t.file("HomeCopy/.claude.json", 1);
+        let tool = t.dir("work/My-Backup-Tool");
+        session(&t, "tool", "s1", &tool.to_string_lossy());
+        let on_disk = vec![
+            t.path().join("Old Backup 2025/Proj"),
+            t.path().join("HomeCopy"),
+        ];
+        let found = detect(&home, Some(&claude_json), &[], &on_disk);
+
+        let newer = found
+            .iter()
+            .find(|d| d.path.ends_with("b/Edita"))
+            .expect("newer");
+        assert!(newer.copy_of.is_none() && !newer.backup);
+        assert_eq!(newer.moved_from.len(), 1);
+        let older = found
+            .iter()
+            .find(|d| d.path.ends_with("a/Edita"))
+            .expect("older copy listed");
+        assert_eq!(
+            older.copy_of.as_deref(),
+            Some(normalize(&newer.path.to_string_lossy()).as_str())
+        );
+        for name in ["Proj", "HomeCopy"] {
+            let d = found.iter().find(|d| d.path.ends_with(name)).expect(name);
+            assert!(d.backup, "{name} should look like a backup");
+        }
+        assert!(!older.same_date);
+        let tool = found
+            .iter()
+            .find(|d| d.path.ends_with("My-Backup-Tool"))
+            .expect("tool");
+        assert!(!tool.backup, "a used project is never a backup by its name");
+        assert!(
+            found
+                .iter()
+                .filter(|d| d.path.ends_with("Kept"))
+                .all(|d| !d.backup && d.copy_of.is_none())
+        );
+    }
+
+    #[test]
     fn no_claude_folder_means_no_projects() {
         let t = TempDir::new("projects-empty");
-        assert!(detect(t.path(), None, &[]).is_empty());
+        assert!(detect(t.path(), None, &[], &[]).is_empty());
     }
 }
