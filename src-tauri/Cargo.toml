@@ -1,6 +1,6 @@
 [package]
 name = "claude-migration-utility"
-version = "0.1.2"
+version = "0.2.0"
 description = "Back up the Claude environment of one Windows PC and restore it on another."
 authors = ["Prof. Dattaraj S. Vidyasagar", "Prof. Yash D. Vidyasagar"]
 homepage = "https://vsa.edu.in/software/"
@@ -20,8 +20,11 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-windows = { version = "0.101.0", features = ["Win32_System_Registry", "Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.101.0", features = ["Win32_System_Registry", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation"] }
 tauri-plugin-dialog = "2.9.0"
+lz4_flex = { version = "0.14", default-features = false, features = ["frame", "safe-encode", "safe-decode", "checked-decode"] }
+blake3 = { version = "1.8", default-features = false, features = ["pure", "std"] }
+tar = { version = "0.4", default-features = false }
 
 [profile.release]
 codegen-units = 1
@@ -29,3 +32,7 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Dependencies (compression, hashing) run optimised in development builds too.
+[profile.dev.package."*"]
+opt-level = 3

@@ -65,11 +65,16 @@
               <li>Keeps a rollback copy with one-click undo</li>
               <li>Verifies every file after restoring</li>
             </ul>
-            <button class="primary" type="button" disabled title="Planned for version 0.3.0">Start restore</button>
+            <div class="mode-actions">
+              <button class="primary" type="button" disabled title="Planned for version 0.3.0"
+                      data-status="Restoring arrives in version 0.3.0">Start restore</button>
+              <button class="secondary" type="button" id="check-file-button"
+                      data-status="Check that a backup file is complete and undamaged, without restoring anything">Check a backup file…</button>
+            </div>
           </article>
         </section>
-        <p class="note" data-status="Scanning is available now; writing the backup file follows in v0.2.0">
-          This version scans this PC and shows what will be backed up. Writing the backup file arrives in v0.2.0 and Restore in v0.3.0.
+        <p class="note" data-status="Backup and checking are available now; Restore follows in v0.3.0">
+          This version creates and checks backup files. Restore arrives in v0.3.0.
         </p>
       </main>
 
@@ -114,8 +119,52 @@
             <strong id="summary-selected">Nothing scanned yet</strong>
             <span id="summary-detail" class="muted"></span>
           </div>
-          <button class="primary" type="button" disabled title="Planned for version 0.2.0"
-                  data-status="Creating the backup file arrives in version 0.2.0">Create backup…</button>
+          <button class="primary" type="button" id="create-button" disabled
+                  data-status="Save the ticked items into one backup file">Create backup…</button>
+        </div>
+      </section>
+
+      <section class="view job-view" id="view-job" hidden>
+        <div class="job">
+          <h2 id="job-title">Creating the backup</h2>
+          <p class="job-file" id="job-file"></p>
+
+          <div class="job-running" id="job-running">
+            <div class="job-phase">
+              <strong id="job-phase">Preparing…</strong>
+              <span id="job-percent" class="job-percent"></span>
+            </div>
+            <div class="progress-bar big"><div id="job-fill"></div></div>
+            <div class="job-stats">
+              <span id="job-count"></span>
+              <span id="job-speed"></span>
+            </div>
+            <p class="job-current" id="job-current"></p>
+            <div class="job-buttons">
+              <button type="button" class="secondary" id="job-pause" data-status="Pause the work; nothing is lost">Pause</button>
+              <button type="button" class="secondary" id="job-cancel" data-status="Stop; the half-written backup file is removed (Esc)">Cancel</button>
+            </div>
+          </div>
+
+          <div class="job-result" id="job-result" hidden>
+            <div class="result-head" id="result-head">
+              <span class="result-icon" id="result-icon" aria-hidden="true"></span>
+              <div>
+                <strong id="result-title"></strong>
+                <p id="result-sub" class="muted"></p>
+              </div>
+            </div>
+            <dl class="result-facts" id="result-facts"></dl>
+            <div class="result-list" id="result-list" hidden>
+              <h3 id="result-list-title"></h3>
+              <ul id="result-items"></ul>
+            </div>
+            <div class="job-buttons">
+              <button type="button" class="secondary" id="result-reveal" data-status="Open the folder that holds the backup file">Show in File Explorer</button>
+              <button type="button" class="secondary" id="result-back" data-status="Return to the list of items">Back to the list</button>
+              <button type="button" class="primary" id="result-done" data-status="Return to the start page">Done</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -124,6 +173,15 @@
         <span id="status-version">Vidyasagar Academy</span>
       </footer>
     </div>
+
+    <dialog class="confirm" id="confirm-dialog" aria-labelledby="confirm-title">
+      <h2 id="confirm-title"></h2>
+      <div id="confirm-body"></div>
+      <div class="confirm-actions">
+        <button class="secondary" type="button" id="confirm-no"></button>
+        <button class="primary" type="button" id="confirm-yes"></button>
+      </div>
+    </dialog>
 
     <dialog class="about" id="about-dialog" aria-labelledby="about-title">
       <div class="about-body">

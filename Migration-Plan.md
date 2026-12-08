@@ -31,7 +31,7 @@ Two modes in one EXE: **Backup** (old PC) and **Restore** (new PC).
 2. **Files in use.** Claude Desktop / Claude Code must be closed. The app detects running Claude processes and asks the user to close them (or closes them on request).
 3. **Safe restore.** Before writing, existing files on the new PC are backed up to a timestamped rollback folder. One-click "Undo restore".
 4. **Integrity.** Every file is hashed (BLAKE3) in a manifest; restore verifies hashes and reports any mismatch.
-5. **Large folders.** Streaming compression (zstd) inside one archive file (`.vsab`), with progress, pause and cancel. Window never freezes.
+5. **Large folders.** Streaming LZ4 compression (pure Rust; about 11x faster than pure-Rust zstd) inside one archive file (`.vsab`, a tar stream), with progress, pause and cancel. Window never freezes.
 6. **Desktop app variant.** Detects standard installer vs MSIX (Store) install and uses the right data folder on both PCs.
 
 ## 4. User flow
@@ -46,7 +46,7 @@ Additional: **Verify backup** (check a file without restoring), **Compare** (wha
 - Tauri v2 + Rust backend + vanilla TypeScript (strict) + Vite, pnpm only.
 - Rust commands: `scan_environment`, `create_backup`, `inspect_backup`, `verify_backup`, `plan_restore`, `restore`, `undo_restore`, `detect_prerequisites`, `install_prerequisite`, `get_app_info`.
 - Long tasks on background threads, progress through `tauri::ipc::Channel`, pause/cancel via atomic flags.
-- Crates (minimal): `serde`/`serde_json`, `zstd`, `tar`, `blake3`, `walkdir`, `windows` (known folders, process list, drives), `aes-gcm` + `argon2` (optional encryption), `thiserror`.
+- Crates (minimal): `serde`/`serde_json`, `lz4_flex`, `tar`, `blake3`, `windows` (known folders, process list, drives), `aes-gcm` + `argon2` (optional encryption), `thiserror`.
 - winget invoked as a process only for installing tools (no Windows API alternative); everything else via the `windows` crate.
 - `api.ts` wraps all invokes; types mirror Rust structs.
 - Settings in the app data folder, atomic writes. Strict CSP, no remote content, opener limited to vsa.edu.in and the e-mail address.

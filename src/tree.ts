@@ -200,6 +200,11 @@ export class ScanTree {
     return s;
   }
 
+  /** True when the leaf item with this id is ticked. */
+  isCheckedId(id: string): boolean {
+    return this.checked.get(id) ?? false;
+  }
+
   /** IDs of the checked items, for the backup step. */
   selectedIds(): string[] {
     return [...this.checked].filter(([, v]) => v).map(([k]) => k);

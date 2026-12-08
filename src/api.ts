@@ -37,6 +37,8 @@ export interface ScanItem {
   missing: boolean;
   userAdded: boolean;
   children: ScanItem[];
+  /** For a duplicate project folder: the id of the main copy. */
+  copyOf: string | null;
 }
 
 /** Mirrors `scanner::ScanGroup`. */
@@ -72,6 +74,77 @@ export interface AppSettings {
   extraPaths: string[];
 }
 
+/** Mirrors `backup::control::Phase`. */
+export type BackupPhase = "preparing" | "writing" | "verifying";
+
+/** Mirrors `backup::control::BackupProgress`. */
+export interface BackupProgress {
+  phase: BackupPhase;
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  current: string;
+}
+
+/** Mirrors `backup::format::Skipped`. */
+export interface Skipped {
+  path: string;
+  reason: string;
+}
+
+/** Mirrors `backup::format::SourceInfo`. */
+export interface SourceInfo {
+  index: number;
+  id: string;
+  group: string;
+  label: string;
+  path: string;
+  kind: "file" | "folder";
+  skipRebuildable: boolean;
+}
+
+/** Mirrors `backup::format::Header` (the description inside a backup file). */
+export interface BackupHeader {
+  format: number;
+  appVersion: string;
+  createdMs: number;
+  createdLocal: string;
+  computerName: string;
+  userName: string;
+  home: string;
+  sources: SourceInfo[];
+  tools: { id: string; name: string; note: string; path: string }[];
+  environment: { name: string; value: string }[];
+  plannedFiles: number;
+  plannedBytes: number;
+}
+
+/** Mirrors `backup::verify::VerifyReport`. */
+export interface VerifyReport {
+  ok: boolean;
+  files: number;
+  bytes: number;
+  problems: string[];
+  header: BackupHeader | null;
+  skippedWhenMade: number;
+  incompleteWhenMade: number;
+}
+
+/** Mirrors `backup::BackupReport`. */
+export interface BackupReport {
+  path: string;
+  replacedAs: string | null;
+  files: number;
+  bytes: number;
+  archiveBytes: number;
+  skipped: Skipped[];
+  skippedCount: number;
+  incomplete: string[];
+  durationMs: number;
+  verify: VerifyReport | null;
+}
+
 /** Commands reject with a user-readable message (Rust `AppError`). */
 export type AppError = string;
 
@@ -99,4 +172,20 @@ export const api = {
   removeExtraPath: (path: string): Promise<AppSettings> =>
     invoke<AppSettings>("remove_extra_path", { path }),
   revealPath: (path: string): Promise<void> => invoke<void>("reveal_path", { path }),
+
+  chooseBackupFile: (): Promise<string | null> => invoke<string | null>("choose_backup_file"),
+  chooseBackupToOpen: (): Promise<string | null> => invoke<string | null>("choose_backup_to_open"),
+  createBackup: (ids: string[], destination: string, onProgress: (p: BackupProgress) => void): Promise<BackupReport> => {
+    const channel = new Channel<BackupProgress>();
+    channel.onmessage = onProgress;
+    return invoke<BackupReport>("create_backup", { ids, destination, onProgress: channel });
+  },
+  verifyBackup: (path: string, onProgress: (p: BackupProgress) => void): Promise<VerifyReport> => {
+    const channel = new Channel<BackupProgress>();
+    channel.onmessage = onProgress;
+    return invoke<VerifyReport>("verify_backup", { path, onProgress: channel });
+  },
+  readBackupInfo: (path: string): Promise<BackupHeader> => invoke<BackupHeader>("read_backup_info", { path }),
+  pauseBackup: (paused: boolean): Promise<void> => invoke<void>("pause_backup", { paused }),
+  cancelBackup: (): Promise<void> => invoke<void>("cancel_backup"),
 };

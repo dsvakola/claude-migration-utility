@@ -6,7 +6,7 @@
 
 A portable Windows application that backs up the complete Claude environment of one PC into a single file and restores it on a clean Windows 10/11 PC, so that Claude Desktop, Claude Code, your projects, skills, standing instructions and settings work exactly as before.
 
-**Version:** 0.1.2 (scanner; backup and restore follow in the next versions)
+**Version:** 0.2.0 (scan and backup; restore follows in the next version)
 
 ## What it will move
 

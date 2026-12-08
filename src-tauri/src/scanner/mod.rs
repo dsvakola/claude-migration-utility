@@ -49,6 +49,12 @@ pub struct ScanItem {
     pub missing: bool,
     pub user_added: bool,
     pub children: Vec<ScanItem>,
+    /// Rebuildable folders (node_modules, target, ...) are left out when
+    /// this item is backed up.
+    #[serde(skip)]
+    pub skip_rebuildable: bool,
+    /// For a duplicate project folder: the id of the main copy.
+    pub copy_of: Option<String>,
 }
 
 impl ScanItem {
@@ -72,6 +78,8 @@ impl ScanItem {
             missing: false,
             user_added: false,
             children: Vec::new(),
+            skip_rebuildable: false,
+            copy_of: None,
         }
     }
 
@@ -388,6 +396,7 @@ fn projects_group(
             }
             None => {
                 item.apply(walk::measure(&d.path, &rules::project_excluded_dir, p)?);
+                item.skip_rebuildable = true;
                 let mut note = match d.sessions {
                     0 if d.on_disk => {
                         "Found on disk (has CLAUDE.md, .claude or .mcp.json); no sessions"
@@ -424,6 +433,10 @@ fn projects_group(
                 } else {
                     None
                 };
+                item.copy_of = d
+                    .copy_of
+                    .as_ref()
+                    .map(|main| id("projects", Path::new(main)));
                 if let Some(flag) = flag {
                     item.advice = Advice::Optional;
                     item.selected = false;
@@ -517,6 +530,7 @@ fn assets_group(
         item.user_added = true;
         if path.exists() {
             item.apply(walk::measure(&path, &rules::project_excluded_dir, p)?);
+            item.skip_rebuildable = true;
             if is_covered(raw) {
                 item.note = "Added by you (already inside another selected folder)".into();
             }

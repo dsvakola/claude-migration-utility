@@ -1,4 +1,5 @@
 mod app_info;
+mod backup;
 mod error;
 mod scanner;
 mod settings;
@@ -6,10 +7,14 @@ mod settings;
 mod testutil;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use app_info::AppInfo;
+use backup::BackupReport;
+use backup::control::{BackupProgress, Control, Phase, Tracker};
+use backup::format::{FORMAT, Header};
+use backup::verify::VerifyReport;
 use error::AppError;
 use scanner::{Roots, ScanProgress, ScanReport};
 use settings::AppSettings;
@@ -23,6 +28,16 @@ use tauri_plugin_opener::OpenerExt;
 struct ScanState {
     running: AtomicBool,
     cancel: Arc<AtomicBool>,
+    /// The last finished scan; the backup takes its items from here.
+    last: Mutex<Option<ScanReport>>,
+}
+
+/// Shared state for a running backup or verification.
+#[derive(Default)]
+struct BackupState {
+    running: AtomicBool,
+    cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
 }
 
 /// Clears the "running" flag even if the scan ends early.
@@ -93,14 +108,18 @@ async fn scan_environment(
         AppError::Message("Could not find the user profile folders (USERPROFILE, APPDATA).".into())
     })?;
     let cancel = Arc::clone(&state.cancel);
-    tauri::async_runtime::spawn_blocking(move || {
+    let report = tauri::async_runtime::spawn_blocking(move || {
         let mut emit = |s: &scanner::walk::Snapshot<'_>| {
             let _ = on_progress.send(ScanProgress::from(s));
         };
         scanner::scan(&roots, &cancel, &mut emit).map_err(|_| AppError::Cancelled)
     })
     .await
-    .map_err(|e| AppError::Message(format!("The scan stopped unexpectedly: {e}")))?
+    .map_err(|e| AppError::Message(format!("The scan stopped unexpectedly: {e}")))??;
+    if let Ok(mut last) = state.last.lock() {
+        *last = Some(report.clone());
+    }
+    Ok(report)
 }
 
 /// Asks a running scan to stop. It ends within a moment.
@@ -175,12 +194,189 @@ fn reveal_path(app: AppHandle, path: String) -> Result<(), AppError> {
         })
 }
 
+/// Asks where to save the backup. Returns None when the dialog is cancelled.
+#[tauri::command]
+async fn choose_backup_file(
+    app: AppHandle,
+    state: State<'_, ScanState>,
+) -> Result<Option<String>, AppError> {
+    let computer = state
+        .last
+        .lock()
+        .ok()
+        .and_then(|l| l.as_ref().map(|r| r.computer_name.clone()))
+        .unwrap_or_default();
+    let name = format!(
+        "Claude-Backup_{}{}.{}",
+        if computer.is_empty() {
+            String::new()
+        } else {
+            format!("{computer}_")
+        },
+        backup::win::local_time().1,
+        backup::format::EXTENSION
+    );
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Save the backup")
+            .set_file_name(&name)
+            .add_filter(
+                "Claude Migration Utility backup",
+                &[backup::format::EXTENSION],
+            )
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The file dialog failed: {e}")))?;
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|mut p| {
+        let has_ext = p
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(backup::format::EXTENSION));
+        if !has_ext {
+            let mut s = p.into_os_string();
+            s.push(format!(".{}", backup::format::EXTENSION));
+            p = PathBuf::from(s);
+        }
+        p.display().to_string()
+    }))
+}
+
+/// Asks for an existing backup file to open. Returns None when cancelled.
+#[tauri::command]
+async fn choose_backup_to_open(app: AppHandle) -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Choose a backup file")
+            .add_filter(
+                "Claude Migration Utility backup",
+                &[backup::format::EXTENSION],
+            )
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The file dialog failed: {e}")))?;
+    Ok(picked
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string()))
+}
+
+fn start_backup_task(state: &BackupState) -> Result<RunningGuard<'_>, AppError> {
+    if state.running.swap(true, Ordering::SeqCst) {
+        return Err(AppError::Message(
+            "A backup or check is already running. Wait for it to finish or cancel it.".into(),
+        ));
+    }
+    state.cancel.store(false, Ordering::SeqCst);
+    state.pause.store(false, Ordering::SeqCst);
+    Ok(RunningGuard(&state.running))
+}
+
+/// Backs up the ticked items (`ids`, from the last scan) into `destination`,
+/// then verifies the file. Runs on a background thread.
+#[tauri::command]
+async fn create_backup(
+    app: AppHandle,
+    scan: State<'_, ScanState>,
+    state: State<'_, BackupState>,
+    ids: Vec<String>,
+    destination: String,
+    on_progress: Channel<BackupProgress>,
+) -> Result<BackupReport, AppError> {
+    let report = scan
+        .last
+        .lock()
+        .ok()
+        .and_then(|l| l.clone())
+        .ok_or_else(|| AppError::Message("Scan this PC first.".into()))?;
+    let env = scanner::registry::string_values(scanner::registry::HKEY_CURRENT_USER, "Environment");
+    let sel = backup::select::select(&report, &ids, &env);
+    if sel.sources.is_empty() {
+        return Err(AppError::Message(
+            "Nothing is ticked for the backup.".into(),
+        ));
+    }
+    let _guard = start_backup_task(&state)?;
+    let (created_local, _) = backup::win::local_time();
+    let header = Header {
+        format: FORMAT,
+        app_version: app.package_info().version.to_string(),
+        created_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        created_local,
+        computer_name: report.computer_name.clone(),
+        user_name: report.user_name.clone(),
+        home: report.home.clone(),
+        sources: sel.sources,
+        tools: sel.tools,
+        environment: sel.environment,
+        planned_files: 0,
+        planned_bytes: 0,
+    };
+    let (cancel, pause) = (Arc::clone(&state.cancel), Arc::clone(&state.pause));
+    tauri::async_runtime::spawn_blocking(move || {
+        let ctl = Control::new(&cancel, &pause);
+        let mut emit = |p: &BackupProgress| {
+            let _ = on_progress.send(p.clone());
+        };
+        backup::create(header, &PathBuf::from(destination), &ctl, &mut emit)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The backup stopped unexpectedly: {e}")))?
+}
+
+/// Reads a backup file back and checks every file against its hash.
+#[tauri::command]
+async fn verify_backup(
+    state: State<'_, BackupState>,
+    path: String,
+    on_progress: Channel<BackupProgress>,
+) -> Result<VerifyReport, AppError> {
+    let _guard = start_backup_task(&state)?;
+    let (cancel, pause) = (Arc::clone(&state.cancel), Arc::clone(&state.pause));
+    tauri::async_runtime::spawn_blocking(move || {
+        let ctl = Control::new(&cancel, &pause);
+        let mut emit = |p: &BackupProgress| {
+            let _ = on_progress.send(p.clone());
+        };
+        let mut t = Tracker::new(&mut emit, Phase::Verifying, 0, 0);
+        backup::verify::verify(&PathBuf::from(path), &ctl, &mut t)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The check stopped unexpectedly: {e}")))?
+}
+
+/// Reads the description of a backup file (where and when it was made).
+#[tauri::command]
+async fn read_backup_info(path: String) -> Result<Header, AppError> {
+    tauri::async_runtime::spawn_blocking(move || backup::verify::read_header(&PathBuf::from(path)))
+        .await
+        .map_err(|e| AppError::Message(format!("Reading the backup failed: {e}")))?
+}
+
+/// Pauses or resumes the running backup or check.
+#[tauri::command]
+fn pause_backup(state: State<'_, BackupState>, paused: bool) {
+    state.pause.store(paused, Ordering::SeqCst);
+}
+
+/// Cancels the running backup or check. A half-written file is deleted.
+#[tauri::command]
+fn cancel_backup(state: State<'_, BackupState>) {
+    state.cancel.store(true, Ordering::SeqCst);
+    state.pause.store(false, Ordering::SeqCst);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(ScanState::default())
+        .manage(BackupState::default())
         .invoke_handler(tauri::generate_handler![
             get_app_info,
             open_website,
@@ -190,7 +386,14 @@ pub fn run() {
             get_settings,
             add_extra_paths,
             remove_extra_path,
-            reveal_path
+            reveal_path,
+            choose_backup_file,
+            choose_backup_to_open,
+            create_backup,
+            verify_backup,
+            read_backup_info,
+            pause_backup,
+            cancel_backup
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

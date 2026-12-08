@@ -1,7 +1,7 @@
 {
   "name": "claude-migration-utility",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Back up the Claude environment of one Windows PC and restore it on another.",
   "author": "Prof. Dattaraj S. Vidyasagar & Prof. Yash D. Vidyasagar, Vidyasagar Academy",
   "homepage": "https://vsa.edu.in/software/",
