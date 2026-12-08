@@ -20,6 +20,10 @@ pub struct Detected {
     /// Sub-folders that were also used as projects; they are inside this one.
     pub nested: Vec<String>,
     pub issue: Option<Issue>,
+    /// Earlier locations of this folder that no longer exist (it was moved).
+    pub moved_from: Vec<String>,
+    /// Other folders with the same name that may be copies of this one.
+    pub other_copies: Vec<String>,
 }
 
 /// Normalises a path to Windows form: back-slashes, upper-case drive letter,
@@ -172,15 +176,115 @@ pub fn detect(
                 sessions,
                 nested: Vec::new(),
                 issue,
+                moved_from: Vec::new(),
+                other_copies: Vec::new(),
             },
         ));
     }
+    resolve_moved(&mut out);
     let mut result: Vec<Detected> = out.into_iter().map(|(_, d)| d).collect();
     result.sort_by(|a, b| {
         (a.issue.is_some(), a.path.to_string_lossy().to_lowercase())
             .cmp(&(b.issue.is_some(), b.path.to_string_lossy().to_lowercase()))
     });
     result
+}
+
+/// Most recent modification time among a folder's entries (two levels deep,
+/// rebuildable folders skipped).
+fn newest_change(dir: &Path) -> std::time::SystemTime {
+    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    let mut stack = vec![(dir.to_path_buf(), 0u8)];
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            // Files only: copying a folder gives its sub-folders new dates.
+            if let Ok(m) = e.metadata()
+                && m.is_file()
+                && let Ok(t) = m.modified()
+            {
+                newest = newest.max(t);
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if depth < 1
+                && e.file_type().is_ok_and(|t| t.is_dir())
+                && !super::rules::project_excluded_dir(&d, &name)
+                && name != ".git"
+            {
+                stack.push((e.path(), depth + 1));
+            }
+        }
+    }
+    newest
+}
+
+/// A missing project is often a folder that was moved, for example from
+/// `E:\Software\Claude\Edita` to `H:\Claude\Edita`. A folder with the same
+/// name next to the other projects is taken as its new place.
+fn resolve_moved(out: &mut Vec<(String, Detected)>) {
+    let mut parents: Vec<PathBuf> = Vec::new();
+    for (_, d) in out.iter().filter(|(_, d)| d.issue.is_none()) {
+        if let Some(parent) = d.path.parent()
+            && !parents
+                .iter()
+                .any(|p| key(&p.to_string_lossy()) == key(&parent.to_string_lossy()))
+        {
+            parents.push(parent.to_path_buf());
+        }
+    }
+    let mut i = 0;
+    while i < out.len() {
+        if out[i].1.issue != Some(Issue::Missing) {
+            i += 1;
+            continue;
+        }
+        let Some(name) = out[i].1.path.file_name().map(|n| n.to_os_string()) else {
+            i += 1;
+            continue;
+        };
+        let candidates: Vec<PathBuf> = parents
+            .iter()
+            .map(|p| p.join(&name))
+            .filter(|c| c.is_dir())
+            .collect();
+        // With copies in several places, the one changed most recently wins;
+        // the others are reported so the user can check.
+        let mut ranked: Vec<(std::time::SystemTime, PathBuf)> = candidates
+            .into_iter()
+            .map(|c| (newest_change(&c), c))
+            .collect();
+        ranked.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let mut ranked = ranked.into_iter().map(|(_, c)| c);
+        let Some(candidate) = ranked.next() else {
+            i += 1;
+            continue;
+        };
+        let others: Vec<String> = ranked.map(|c| normalize(&c.to_string_lossy())).collect();
+        let ck = key(&candidate.to_string_lossy());
+        let old = normalize(&out[i].1.path.to_string_lossy());
+        let sessions = out[i].1.sessions;
+        if let Some(j) = out.iter().position(|(k, d)| *k == ck && d.issue.is_none()) {
+            // The new location is already listed: merge the history into it.
+            out[j].1.sessions = out[j].1.sessions.saturating_add(sessions);
+            out[j].1.moved_from.push(old);
+            for o in others {
+                if !out[j].1.other_copies.contains(&o) {
+                    out[j].1.other_copies.push(o);
+                }
+            }
+            out.remove(i);
+            continue;
+        }
+        let entry = &mut out[i];
+        entry.0 = ck;
+        entry.1.path = candidate.clone();
+        entry.1.issue = None;
+        entry.1.moved_from.push(old);
+        entry.1.other_copies = others;
+        i += 1;
+    }
 }
 
 #[cfg(test)]
@@ -241,6 +345,31 @@ mod tests {
         assert_eq!(found[1].sessions, 1);
         assert_eq!(found[3].issue, Some(Issue::Missing));
         assert_eq!(found[2].issue, Some(Issue::TooBroad));
+    }
+
+    #[test]
+    fn moved_projects_are_found_in_their_new_place() {
+        let t = TempDir::new("projects-moved");
+        let home = t.dir("home");
+        let kept = t.dir("new/Kept");
+        let moved_new = t.dir("new/Edita");
+        let dup_new = t.dir("new/NineZip");
+        let s = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let old_edita = t.path().join("old/Edita");
+        let old_nine = t.path().join("old/NineZip");
+        let claude_json = serde_json::json!({ "projects": {
+            s(&kept): {}, s(&dup_new): {}, s(&old_edita): {}, s(&old_nine): {}
+        }});
+        let found = detect(&home, Some(&claude_json), &[]);
+        assert_eq!(found.len(), 3, "old NineZip merged into new NineZip");
+        assert!(found.iter().all(|d| d.issue.is_none()));
+        let edita = found.iter().find(|d| d.path == moved_new).expect("Edita");
+        assert_eq!(
+            edita.moved_from,
+            vec![normalize(&old_edita.to_string_lossy())]
+        );
+        let nine = found.iter().find(|d| d.path == dup_new).expect("NineZip");
+        assert_eq!(nine.moved_from.len(), 1);
     }
 
     #[test]

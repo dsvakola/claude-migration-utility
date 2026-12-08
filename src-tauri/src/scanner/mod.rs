@@ -382,6 +382,15 @@ fn projects_group(
                     1 => "1 session".to_string(),
                     n => format!("{n} sessions"),
                 };
+                if let Some(first) = d.moved_from.first() {
+                    note.push_str(&format!("; moved from {first}"));
+                    if d.moved_from.len() > 1 {
+                        note.push_str(&format!(" (+{} more)", d.moved_from.len() - 1));
+                    }
+                }
+                if let Some(copy) = d.other_copies.first() {
+                    note.push_str(&format!("; another copy is at {copy}"));
+                }
                 if !d.nested.is_empty() {
                     note.push_str(&format!(", includes {} sub-project(s)", d.nested.len()));
                 }
