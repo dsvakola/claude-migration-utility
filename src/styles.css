@@ -34,6 +34,7 @@ body {
 
 .app {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto 1fr auto;
   height: 100vh;
 }
@@ -208,7 +209,13 @@ button.primary:disabled {
   white-space: nowrap;
 }
 
+.statusbar > :not(#status-message) {
+  flex: none;
+}
+
 #status-message {
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
