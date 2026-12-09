@@ -102,6 +102,8 @@ export interface SourceInfo {
   path: string;
   kind: "file" | "folder";
   skipRebuildable: boolean;
+  files: number;
+  bytes: number;
 }
 
 /** Mirrors `backup::format::Header` (the description inside a backup file). */
@@ -143,6 +145,90 @@ export interface BackupReport {
   incomplete: string[];
   durationMs: number;
   verify: VerifyReport | null;
+}
+
+/** Mirrors `restore::mapping::Rule`. */
+export interface Rule {
+  from: string;
+  to: string;
+}
+
+/** Mirrors `restore::RuleSuggestion`. */
+export interface RuleSuggestion extends Rule {
+  kind: "profile" | "drive";
+  missing: boolean;
+}
+
+/** Mirrors `restore::SourcePlan`. */
+export interface SourcePlan {
+  index: number;
+  label: string;
+  group: string;
+  kind: "file" | "folder";
+  from: string;
+  to: string;
+  files: number;
+  bytes: number;
+  exists: boolean;
+  problem: string;
+}
+
+/** Mirrors `restore::RestorePlan`. */
+export interface RestorePlan {
+  header: BackupHeader;
+  sources: SourcePlan[];
+  newHome: string;
+}
+
+/** Mirrors `RestoreSetup` in lib.rs. */
+export interface RestoreSetup {
+  plan: RestorePlan;
+  rules: RuleSuggestion[];
+  running: string[];
+}
+
+/** Mirrors `restore::RestoreOptions`. */
+export interface RestoreOptions {
+  sources: number[];
+  rules: Rule[];
+  updatePaths: boolean;
+}
+
+/** Mirrors `restore::RestoreReport`. */
+export interface RestoreReport {
+  written: number;
+  unchanged: number;
+  replaced: number;
+  bytes: number;
+  pathsUpdated: string[];
+  historyRenamed: number;
+  problems: string[];
+  cancelled: boolean;
+  verified: number;
+  journalDir: string;
+  durationMs: number;
+}
+
+/** Mirrors `restore::journal::JournalSummary`. */
+export interface RestoreRecord {
+  id: string;
+  dir: string;
+  backup: string;
+  createdLocal: string;
+  sourceComputer: string;
+  files: number;
+  replaced: number;
+  finished: boolean;
+  undone: boolean;
+}
+
+/** Mirrors `restore::journal::UndoReport`. */
+export interface UndoReport {
+  putBack: number;
+  movedAside: number;
+  foldersRemoved: number;
+  undoneDir: string;
+  problems: string[];
 }
 
 /** Commands reject with a user-readable message (Rust `AppError`). */
@@ -188,4 +274,17 @@ export const api = {
   readBackupInfo: (path: string): Promise<BackupHeader> => invoke<BackupHeader>("read_backup_info", { path }),
   pauseBackup: (paused: boolean): Promise<void> => invoke<void>("pause_backup", { paused }),
   cancelBackup: (): Promise<void> => invoke<void>("cancel_backup"),
+
+  chooseFolder: (start: string | null): Promise<string | null> => invoke<string | null>("choose_folder", { start }),
+  prepareRestore: (path: string): Promise<RestoreSetup> => invoke<RestoreSetup>("prepare_restore", { path }),
+  previewRestore: (path: string, rules: Rule[]): Promise<RestorePlan> =>
+    invoke<RestorePlan>("preview_restore", { path, rules }),
+  runningClaude: (): Promise<string[]> => invoke<string[]>("running_claude"),
+  startRestore: (path: string, options: RestoreOptions, onProgress: (p: BackupProgress) => void): Promise<RestoreReport> => {
+    const channel = new Channel<BackupProgress>();
+    channel.onmessage = onProgress;
+    return invoke<RestoreReport>("start_restore", { path, options, onProgress: channel });
+  },
+  listRestores: (): Promise<RestoreRecord[]> => invoke<RestoreRecord[]>("list_restores"),
+  undoRestore: (id: string): Promise<UndoReport> => invoke<UndoReport>("undo_restore", { id }),
 };

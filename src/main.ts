@@ -5,6 +5,11 @@ import {
   type BackupPhase,
   type BackupProgress,
   type BackupReport,
+  type RestoreRecord,
+  type RestoreReport,
+  type RestoreSetup,
+  type RuleSuggestion,
+  type SourcePlan,
   type ScanItem,
   type ScanProgress,
   type ScanReport,
@@ -28,6 +33,7 @@ const aboutDialog = el<HTMLDialogElement>("about-dialog");
 const homeView = el<HTMLElement>("view-home");
 const scanView = el<HTMLElement>("view-scan");
 const jobView = el<HTMLElement>("view-job");
+const restoreView = el<HTMLElement>("view-restore");
 
 let info: AppInfo | null = null;
 let report: ScanReport | null = null;
@@ -126,10 +132,11 @@ function appMenuEntries(): MenuEntry[] {
 
 // ---------- Views ----------
 
-function showView(view: "home" | "scan" | "job"): void {
+function showView(view: "home" | "scan" | "job" | "restore"): void {
   homeView.hidden = view !== "home";
   scanView.hidden = view !== "scan";
   jobView.hidden = view !== "job";
+  restoreView.hidden = view !== "restore";
   setResting(view === "home" ? READY : restingStatus);
 }
 
@@ -329,7 +336,10 @@ function confirmBox(title: string, bodyHtml: string, yes: string, no: string): P
       if (confirmDialog.open) confirmDialog.close();
       resolve(value);
     };
-    const onClose = (): void => finish(false);
+    // A late "close" event of an earlier box must not close this one.
+    const onClose = (): void => {
+      if (!confirmDialog.open) finish(false);
+    };
     confirmYes.onclick = () => finish(true);
     confirmNo.onclick = () => finish(false);
     confirmDialog.addEventListener("close", onClose);
@@ -341,7 +351,7 @@ function confirmBox(title: string, bodyHtml: string, yes: string, no: string): P
 
 // ---------- Backup and check ----------
 
-type JobKind = "backup" | "verify";
+type JobKind = "backup" | "verify" | "restore" | "undo";
 
 const jobTitle = el<HTMLElement>("job-title");
 const jobFile = el<HTMLElement>("job-file");
@@ -356,17 +366,34 @@ const jobPause = el<HTMLButtonElement>("job-pause");
 const jobResult = el<HTMLDivElement>("job-result");
 const resultReveal = el<HTMLButtonElement>("result-reveal");
 const resultBack = el<HTMLButtonElement>("result-back");
+const resultUndo = el<HTMLButtonElement>("result-undo");
 
 let jobKind: JobKind = "backup";
 let paused = false;
 let resultPath = "";
 let lastPhase: BackupPhase | null = null;
 let samples: { t: number; bytes: number }[] = [];
+/** A restore has passed its writing phase (its last check follows). */
+let seenWriting = false;
 
 const PHASE_LABEL: Record<BackupPhase, string> = {
   preparing: "Finding the files",
   writing: "Backing up",
   verifying: "Checking the backup file",
+};
+
+function phaseLabel(p: BackupPhase): string {
+  if (jobKind !== "restore") return PHASE_LABEL[p];
+  if (p === "writing") return "Restoring files";
+  if (p === "verifying") return seenWriting ? "Checking the restored files" : "Checking the backup file";
+  return "Preparing";
+}
+
+const JOB_TITLE: Record<JobKind, [string, string]> = {
+  backup: ["Creating the backup", "Backup"],
+  verify: ["Checking a backup file", "Backup file check"],
+  restore: ["Restoring", "Restore"],
+  undo: ["Undoing a restore", "Undo restore"],
 };
 
 /** Name of a project folder ("Edita" for "H:\\Claude\\Edita"). */
@@ -406,8 +433,9 @@ function startJob(kind: JobKind, path: string): void {
   paused = false;
   lastPhase = null;
   samples = [];
+  seenWriting = false;
   resultPath = path;
-  jobTitle.textContent = kind === "backup" ? "Creating the backup" : "Checking a backup file";
+  jobTitle.textContent = JOB_TITLE[kind][0];
   jobFile.textContent = path;
   jobRunningBox.hidden = false;
   jobResult.hidden = true;
@@ -419,12 +447,12 @@ function startJob(kind: JobKind, path: string): void {
   jobSpeed.textContent = "";
   jobCurrent.textContent = "";
   showView("job");
-  setStatus(kind === "backup" ? "Backing up…" : "Checking the backup file…");
+  setStatus(kind === "backup" ? "Backing up…" : kind === "restore" ? "Restoring…" : "Checking the backup file…");
 }
 
 function endJob(): void {
   jobRunning = false;
-  jobTitle.textContent = jobKind === "backup" ? "Backup" : "Backup file check";
+  jobTitle.textContent = JOB_TITLE[jobKind][1];
   jobRunningBox.hidden = true;
   jobResult.hidden = false;
   el<HTMLButtonElement>("result-done").focus();
@@ -441,6 +469,7 @@ function timeText(seconds: number): string {
 
 function onJobProgress(p: BackupProgress): void {
   if (p.phase !== lastPhase) {
+    if (lastPhase === "writing") seenWriting = true;
     lastPhase = p.phase;
     samples = [];
   }
@@ -449,7 +478,7 @@ function onJobProgress(p: BackupProgress): void {
   while (samples.length > 2 && now - (samples[0]?.t ?? now) > 4000) samples.shift();
 
   const pct = p.bytesTotal > 0 ? Math.min(100, (p.bytesDone / p.bytesTotal) * 100) : 0;
-  const label = PHASE_LABEL[p.phase];
+  const label = phaseLabel(p.phase);
   jobPhase.textContent = paused ? `${label} (paused)` : `${label}…`;
   jobPercent.textContent = p.phase === "preparing" ? "" : `${Math.floor(pct)}%`;
   jobFill.style.width = p.phase === "preparing" ? "0%" : `${pct}%`;
@@ -457,6 +486,8 @@ function onJobProgress(p: BackupProgress): void {
 
   if (p.phase === "preparing") {
     jobCount.textContent = "Listing the files in the ticked folders";
+  } else if (jobKind === "restore" && p.phase === "verifying" && seenWriting) {
+    jobCount.textContent = `${formatCount(p.filesDone)} of ${plural(p.filesTotal, "file")} checked`;
   } else if (p.phase === "writing") {
     jobCount.textContent = `${formatCount(p.filesDone)} of ${plural(p.filesTotal, "file")} · ${formatBytes(p.bytesDone)} of ${formatBytes(p.bytesTotal)}`;
   } else {
@@ -465,7 +496,10 @@ function onJobProgress(p: BackupProgress): void {
 
   const first = samples[0];
   const last = samples[samples.length - 1];
-  if (!paused && first && last && last.t - first.t > 800 && p.phase !== "preparing") {
+  const counting = jobKind === "restore" && p.phase === "verifying" && seenWriting;
+  if (counting) {
+    jobSpeed.textContent = "";
+  } else if (!paused && first && last && last.t - first.t > 800 && p.phase !== "preparing") {
     const speed = ((last.bytes - first.bytes) / (last.t - first.t)) * 1000;
     const left = speed > 0 ? (p.bytesTotal - p.bytesDone) / speed : NaN;
     const leftText = timeText(left);
@@ -483,7 +517,7 @@ async function togglePause(): Promise<void> {
   jobPause.textContent = paused ? "Resume" : "Pause";
   jobPause.dataset.status = paused ? "Continue the work" : "Pause the work; nothing is lost";
   jobSpeed.textContent = paused ? "Paused" : "";
-  if (lastPhase) jobPhase.textContent = paused ? `${PHASE_LABEL[lastPhase]} (paused)` : `${PHASE_LABEL[lastPhase]}…`;
+  if (lastPhase) jobPhase.textContent = paused ? `${phaseLabel(lastPhase)} (paused)` : `${phaseLabel(lastPhase)}…`;
   setStatus(paused ? "Paused. Click Resume to continue." : "Continuing…");
   await api.pauseBackup(paused);
 }
@@ -491,11 +525,16 @@ async function togglePause(): Promise<void> {
 async function cancelJob(): Promise<void> {
   if (!jobRunning) return;
   const backup = jobKind === "backup" && lastPhase !== "verifying";
+  const restoring = jobKind === "restore" && (lastPhase === "writing" || seenWriting);
   const ok = await confirmBox(
-    backup ? "Stop the backup?" : "Stop checking?",
-    backup
-      ? "<p>The half-written backup file is removed. Nothing else on this PC is changed.</p>"
-      : "<p>The backup file is not changed. You can check it again later.</p>",
+    jobKind === "restore" ? "Stop the restore?" : backup ? "Stop the backup?" : "Stop checking?",
+    jobKind === "restore"
+      ? restoring
+        ? "<p>Files restored so far stay in place. You can put everything back with <b>Undo this restore</b>.</p>"
+        : "<p>Nothing on this PC has been changed yet.</p>"
+      : backup
+        ? "<p>The half-written backup file is removed. Nothing else on this PC is changed.</p>"
+        : "<p>The backup file is not changed. You can check it again later.</p>",
     "Stop",
     "Continue",
   );
@@ -531,7 +570,10 @@ function showResult(
   el("result-list-title").textContent = listTitle;
   el("result-items").innerHTML = list.map((t) => `<li>${escapeHtml(t)}</li>`).join("");
   resultReveal.hidden = state === "error" || !resultPath;
-  resultBack.hidden = jobKind !== "backup" || !report;
+  resultReveal.textContent = jobKind === "restore" || jobKind === "undo" ? "Show restore record" : "Show in File Explorer";
+  resultBack.hidden = !((jobKind === "backup" && report) || (jobKind === "restore" && setup));
+  resultBack.textContent = jobKind === "restore" ? "Back to restore choices" : "Back to the list";
+  resultUndo.hidden = true;
 }
 
 function showBackupResult(r: BackupReport): void {
@@ -660,14 +702,411 @@ el("check-file-button").addEventListener("click", () => void checkBackupFile());
 jobPause.addEventListener("click", () => void togglePause());
 el("job-cancel").addEventListener("click", () => void cancelJob());
 resultReveal.addEventListener("click", () => void run(() => api.revealPath(resultPath), "Opening File Explorer…"));
-resultBack.addEventListener("click", () => showView(report ? "scan" : "home"));
+resultBack.addEventListener("click", () => showView(jobKind === "restore" && setup ? "restore" : report ? "scan" : "home"));
 el("result-done").addEventListener("click", () => showView("home"));
+
+// ---------- Restore ----------
+
+const mapTable = el<HTMLDivElement>("map-table");
+const srcTable = el<HTMLDivElement>("src-table");
+const updatePaths = el<HTMLInputElement>("update-paths");
+const restoreStart = el<HTMLButtonElement>("restore-start");
+const runningBanner = el<HTMLDivElement>("running-banner");
+const undoListButton = el<HTMLButtonElement>("undo-list-button");
+const restoresDialog = el<HTMLDialogElement>("restores-dialog");
+
+let restorePath = "";
+let setup: RestoreSetup | null = null;
+let rules: RuleSuggestion[] = [];
+let sources: SourcePlan[] = [];
+const chosen = new Set<number>();
+let previewTimer = 0;
+let previewSeq = 0;
+let lastRestoreId = "";
+
+function ruleLabel(r: RuleSuggestion, home: string): string {
+  if (r.kind === "profile") return `User folder of ${home}`;
+  return `Drive ${r.from.slice(0, 2)}${r.missing ? " — not on this PC" : ""}`;
+}
+
+function renderMap(): void {
+  if (!setup) return;
+  const h = setup.plan.header;
+  const rows = rules.map(
+    (r, i) => `<div class="map-row${r.missing ? " missing" : ""}" data-rule="${i}">
+      <div class="map-from" title="${escapeHtml(r.from)}">${escapeHtml(r.from)}<small>${escapeHtml(ruleLabel(r, h.computerName))}</small></div>
+      <div class="map-arrow" aria-hidden="true">→</div>
+      <input type="text" spellcheck="false" value="${escapeHtml(r.to)}" aria-label="New place for ${escapeHtml(r.from)}"
+             data-status="Type the place on this PC, or click Browse" />
+      <button type="button" class="secondary" data-browse="${i}" data-status="Choose the folder on this PC">Browse…</button>
+    </div>`,
+  );
+  mapTable.innerHTML =
+    `<div class="map-row head"><div>On ${escapeHtml(h.computerName)}</div><div></div><div>On this PC</div><div></div></div>` + rows.join("");
+}
+
+function sourceNote(s: SourcePlan): string {
+  if (s.problem) return `<div class="src-note problem">${escapeHtml(s.problem)}</div>`;
+  if (s.exists)
+    return `<div class="src-note exists">Already on this PC: files that differ are copied to the restore record before they are replaced.</div>`;
+  return "";
+}
+
+function renderSources(): void {
+  const rows = sources.map((s) => {
+    const on = chosen.has(s.index) && !s.problem;
+    return `<div class="src-row" data-src="${s.index}" data-status="${escapeHtml(`${s.from} → ${s.to}`)}">
+      <input type="checkbox" ${on ? "checked" : ""} ${s.problem ? "disabled" : ""} aria-label="Restore ${escapeHtml(s.label)}" />
+      <div class="src-name">
+        <strong>${escapeHtml(s.label)}</strong><span class="group">${escapeHtml(s.group)}</span>
+        <div class="src-path" title="${escapeHtml(s.from)} → ${escapeHtml(s.to)}">${escapeHtml(s.from)} → <b>${escapeHtml(s.to)}</b></div>
+        ${sourceNote(s)}
+      </div>
+      <div class="src-num">${s.files ? formatCount(s.files) : ""}</div>
+      <div class="src-num">${s.bytes ? formatBytes(s.bytes) : ""}</div>
+    </div>`;
+  });
+  srcTable.innerHTML = `<div class="src-row head"><div></div><div>Folder or file</div><div class="src-num">Files</div><div class="src-num">Size</div></div>` + rows.join("");
+  updateRestoreSummary();
+}
+
+function picked(): SourcePlan[] {
+  return sources.filter((s) => chosen.has(s.index) && !s.problem);
+}
+
+function updateRestoreSummary(): void {
+  const list = picked();
+  const files = list.reduce((n, s) => n + s.files, 0);
+  const bytes = list.reduce((n, s) => n + s.bytes, 0);
+  const blocked = sources.filter((s) => chosen.has(s.index) && s.problem).length;
+  el("restore-selected").textContent = list.length
+    ? `Selected: ${formatBytes(bytes)} in ${plural(files, "file")}`
+    : "Nothing selected";
+  el("restore-detail").textContent =
+    `${plural(list.length, "item")} of ${sources.length} selected` +
+    (blocked ? ` · ${plural(blocked, "item")} need a new place first` : "");
+  restoreStart.disabled = list.length === 0 || jobRunning;
+}
+
+function showRunning(names: string[]): void {
+  runningBanner.hidden = names.length === 0;
+  el("running-text").textContent = names.length
+    ? `Claude is running (${names.join(", ")}). Close Claude Desktop and Claude Code before restoring, or they may write over the restored settings.`
+    : "";
+}
+
+function schedulePreview(): void {
+  window.clearTimeout(previewTimer);
+  previewTimer = window.setTimeout(() => void refreshPreview(), 300);
+}
+
+async function refreshPreview(): Promise<void> {
+  const seq = ++previewSeq;
+  try {
+    const plan = await api.previewRestore(restorePath, rules.map(({ from, to }) => ({ from, to })));
+    if (seq !== previewSeq) return;
+    sources = plan.sources;
+    renderSources();
+  } catch (e) {
+    setStatus(errorMessage(e));
+  }
+}
+
+async function openRestore(): Promise<void> {
+  if (jobRunning || scanning) return;
+  setStatus("Choose the backup file to restore…");
+  let path: string | null;
+  try {
+    path = await api.chooseBackupToOpen();
+  } catch (e) {
+    setResting(errorMessage(e));
+    return;
+  }
+  if (!path) {
+    setStatus(restingStatus);
+    return;
+  }
+  setStatus("Reading the backup file…");
+  try {
+    const s = await api.prepareRestore(path);
+    restorePath = path;
+    setup = s;
+    rules = s.rules.map((r) => ({ ...r }));
+    sources = s.plan.sources;
+    chosen.clear();
+    for (const src of sources) if (!src.problem) chosen.add(src.index);
+    const h = s.plan.header;
+    el("restore-from").textContent = `${lastPart(path)} · made on ${h.computerName} (user ${h.userName}), ${h.createdLocal}`;
+    renderMap();
+    renderSources();
+    showRunning(s.running);
+    showView("restore");
+    setResting(`Backup opened: ${plural(sources.length, "folder or file", "folders and files")}. Check the places, then click Restore.`);
+  } catch (e) {
+    setResting(errorMessage(e));
+  }
+}
+
+function resetRules(): void {
+  if (!setup) return;
+  rules = setup.rules.map((r) => ({ ...r }));
+  renderMap();
+  schedulePreview();
+  setStatus("Suggested places restored");
+}
+
+async function browseRule(i: number): Promise<void> {
+  const r = rules[i];
+  if (!r) return;
+  try {
+    const dir = await api.chooseFolder(r.to);
+    if (!dir) return;
+    r.to = dir;
+    renderMap();
+    schedulePreview();
+    setStatus(`${r.from} now goes to ${dir}`);
+  } catch (e) {
+    setStatus(errorMessage(e));
+  }
+}
+
+async function startRestore(): Promise<void> {
+  if (!setup || jobRunning) return;
+  const list = picked();
+  if (list.length === 0) return;
+  const running = await api.runningClaude().catch(() => [] as string[]);
+  showRunning(running);
+  if (running.length > 0) {
+    const go = await confirmBox(
+      "Claude is still running",
+      `<p>${escapeHtml(running.join(", "))} is running. It may write over the restored settings when it closes.</p><p>Close Claude Desktop and Claude Code first, then click Restore again.</p>`,
+      "Restore anyway",
+      "Go back",
+    );
+    if (!go) {
+      setStatus("Close Claude, then click Restore again.");
+      return;
+    }
+  }
+  const files = list.reduce((n, s) => n + s.files, 0);
+  const bytes = list.reduce((n, s) => n + s.bytes, 0);
+  const existing = list.filter((s) => s.exists).length;
+  const ok = await confirmBox(
+    "Restore now?",
+    `<p>${plural(list.length, "item")}, ${plural(files, "file")} (${formatBytes(bytes)}) will be restored to these places:</p>
+     <ul>${list.map((s) => `<li>${escapeHtml(s.to)}</li>`).join("")}</ul>
+     <p>The backup file is checked first. ${existing ? `${plural(existing, "place")} already exist${existing === 1 ? "s" : ""}: every file that differs is copied to a restore record before it is replaced. ` : ""}You can undo the whole restore afterwards.</p>`,
+    "Restore",
+    "Cancel",
+  );
+  if (!ok) {
+    setStatus(restingStatus);
+    return;
+  }
+  startJob("restore", restorePath);
+  try {
+    showRestoreResult(
+      await api.startRestore(
+        restorePath,
+        { sources: list.map((s) => s.index), rules: rules.map(({ from, to }) => ({ from, to })), updatePaths: updatePaths.checked },
+        onJobProgress,
+      ),
+    );
+  } catch (e) {
+    showJobError("Nothing was restored", errorMessage(e));
+  } finally {
+    endJob();
+    void refreshUndoLink();
+  }
+}
+
+function showRestoreResult(r: RestoreReport): void {
+  resultPath = r.journalDir;
+  lastRestoreId = lastPart(r.journalDir);
+  const facts: Fact[] = [
+    ["Restored", `${plural(r.written, "file")}, ${formatBytes(r.bytes)}`],
+  ];
+  if (r.unchanged) facts.push(["Already up to date", plural(r.unchanged, "file")]);
+  if (r.replaced) facts.push(["Replaced", `${plural(r.replaced, "file")} (earlier versions kept in the restore record)`]);
+  if (r.pathsUpdated.length) facts.push(["Paths updated in", plural(r.pathsUpdated.length, "settings file")]);
+  if (r.historyRenamed) facts.push(["Project history moved", plural(r.historyRenamed, "project")]);
+  facts.push(["Check after restoring", r.cancelled ? "Not done (stopped)" : `${formatCount(r.verified)} of ${plural(r.written, "file")} read back and matched`]);
+  facts.push(["Time taken", timeText(r.durationMs / 1000)]);
+  facts.push(["Restore record", r.journalDir]);
+  const state = r.cancelled || r.problems.length ? "warn" : "ok";
+  const title = r.cancelled
+    ? "Restore stopped part way"
+    : r.problems.length
+      ? "Restored, with problems"
+      : "Restore finished and checked";
+  const [listTitle, list] = r.problems.length
+    ? ["Problems", r.problems]
+    : ["Settings files with updated paths", r.pathsUpdated];
+  showResult(state, title, restorePath, facts, listTitle, list);
+  resultUndo.hidden = r.written === 0;
+  setResting(title);
+}
+
+async function undoRestore(rec: { id: string; files: number; replaced: number; createdLocal: string }): Promise<void> {
+  if (jobRunning) return;
+  const ok = await confirmBox(
+    "Undo this restore?",
+    `<p>Restore of ${escapeHtml(rec.createdLocal)}: the earlier versions of ${plural(rec.replaced, "replaced file")} are put back, and the ${plural(rec.files - rec.replaced, "file")} it added are moved to the restore record's <b>undone</b> folder.</p><p>Nothing is deleted: the current versions, including any changes made after the restore, are kept in that folder.</p>`,
+    "Undo restore",
+    "Cancel",
+  );
+  if (!ok) return;
+  jobKind = "undo";
+  jobRunning = true;
+  setStatus("Undoing the restore…");
+  try {
+    const u = await api.undoRestore(rec.id);
+    jobRunning = false;
+    jobTitle.textContent = JOB_TITLE.undo[1];
+    jobFile.textContent = "";
+    jobRunningBox.hidden = true;
+    jobResult.hidden = false;
+    resultPath = u.undoneDir;
+    const facts: Fact[] = [
+      ["Put back", plural(u.putBack, "earlier file")],
+      ["Moved aside", `${plural(u.movedAside, "file")} → ${u.undoneDir}`],
+      ["Empty folders removed", formatCount(u.foldersRemoved)],
+    ];
+    showResult(u.problems.length ? "warn" : "ok", u.problems.length ? "Undone, with problems" : "The restore was undone", "", facts, "Problems", u.problems);
+    resultReveal.hidden = u.movedAside === 0;
+    showView("job");
+    setResting(u.problems.length ? "Undone, with problems" : "The restore was undone");
+  } catch (e) {
+    jobRunning = false;
+    setResting(errorMessage(e));
+  } finally {
+    jobRunning = false;
+    void refreshUndoLink();
+  }
+}
+
+async function refreshUndoLink(): Promise<RestoreRecord[]> {
+  try {
+    const list = await api.listRestores();
+    undoListButton.hidden = !list.some((r) => !r.undone && r.files > 0);
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+async function showRestores(): Promise<void> {
+  const list = (await refreshUndoLink()).filter((r) => r.files > 0);
+  const box = el("restore-list");
+  box.innerHTML = list.length
+    ? list
+        .map(
+          (r, i) => `<div class="restore-item">
+        <div><strong>${escapeHtml(r.createdLocal)}</strong> — from ${escapeHtml(r.sourceComputer)}
+          <small>${plural(r.files, "file")} written, ${formatCount(r.replaced)} replaced${r.finished ? "" : " · stopped part way"} · ${escapeHtml(lastPart(r.backup))}</small></div>
+        <button type="button" class="secondary" data-undo="${i}" ${r.undone ? "disabled" : ""}>${r.undone ? "Undone" : "Undo"}</button>
+      </div>`,
+        )
+        .join("")
+    : `<div class="restore-item"><div class="muted">No restores yet.</div></div>`;
+  box.onclick = (e) => {
+    const b = (e.target as Element).closest<HTMLButtonElement>("button[data-undo]");
+    const rec = b && !b.disabled ? list[Number(b.dataset.undo)] : undefined;
+    if (!rec) return;
+    restoresDialog.close();
+    void undoRestore(rec);
+  };
+  hideMenu();
+  restoresDialog.showModal();
+}
+
+mapTable.addEventListener("change", (e) => {
+  const input = e.target as HTMLInputElement;
+  const row = input.closest<HTMLElement>("[data-rule]");
+  const r = row ? rules[Number(row.dataset.rule)] : undefined;
+  if (!r || input.type !== "text") return;
+  r.to = input.value.trim();
+  schedulePreview();
+});
+mapTable.addEventListener("click", (e) => {
+  const b = (e.target as Element).closest<HTMLButtonElement>("button[data-browse]");
+  if (b) void browseRule(Number(b.dataset.browse));
+});
+srcTable.addEventListener("change", (e) => {
+  const input = e.target as HTMLInputElement;
+  const row = input.closest<HTMLElement>("[data-src]");
+  if (!row) return;
+  const i = Number(row.dataset.src);
+  if (input.checked) chosen.add(i);
+  else chosen.delete(i);
+  updateRestoreSummary();
+});
+srcTable.addEventListener("click", (e) => {
+  const row = (e.target as Element).closest<HTMLElement>("[data-src]");
+  if (!row || (e.target as Element).closest("input")) return;
+  const box = row.querySelector<HTMLInputElement>("input[type=checkbox]");
+  if (!box || box.disabled) return;
+  box.checked = !box.checked;
+  box.dispatchEvent(new Event("change", { bubbles: true }));
+});
+srcTable.addEventListener("contextmenu", (e) => {
+  const row = (e.target as Element).closest<HTMLElement>("[data-src]");
+  const s = row ? sources.find((x) => x.index === Number(row.dataset.src)) : undefined;
+  if (!s) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const on = chosen.has(s.index);
+  const set = (v: boolean): void => {
+    if (v) chosen.add(s.index);
+    else chosen.delete(s.index);
+    renderSources();
+  };
+  showMenu(
+    [
+      { label: "Show target in File Explorer", disabled: !s.exists, run: () => void run(() => api.revealPath(s.to), "Opening File Explorer…"), status: "Open the place on this PC" },
+      { label: "Copy target path", run: () => void copyPath(s.to), status: "Copy the place on this PC" },
+      { label: "Copy original path", run: () => void copyPath(s.from), status: "Copy the place on the backed-up PC" },
+      "separator",
+      { label: "Select", disabled: on || !!s.problem, run: () => set(true) },
+      { label: "Deselect", disabled: !on, run: () => set(false) },
+      "separator",
+      { label: "Select all", run: () => { for (const x of sources) if (!x.problem) chosen.add(x.index); renderSources(); } },
+      { label: "Select none", run: () => { chosen.clear(); renderSources(); } },
+    ],
+    e.clientX,
+    e.clientY,
+  );
+});
+
+el("restore-button").addEventListener("click", () => {
+  if (setup) showView("restore");
+  else void openRestore();
+});
+el("restore-back").addEventListener("click", () => showView("home"));
+el("restore-open").addEventListener("click", () => void openRestore());
+el("restore-reset").addEventListener("click", resetRules);
+el("running-recheck").addEventListener("click", () => {
+  void api.runningClaude().then((r) => {
+    showRunning(r);
+    setStatus(r.length ? "Claude is still running" : "Claude is closed. You can restore now.");
+  });
+});
+restoreStart.addEventListener("click", () => void startRestore());
+undoListButton.addEventListener("click", () => void showRestores());
+el("restores-close").addEventListener("click", () => restoresDialog.close());
+resultUndo.addEventListener("click", () => {
+  const id = lastRestoreId;
+  void api.listRestores().then((list) => {
+    const rec = list.find((r) => r.id === id);
+    if (rec) void undoRestore(rec);
+  });
+});
 
 // ---------- Global context menu and keyboard ----------
 
 document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
-  if (aboutDialog.open || confirmDialog.open) return;
+  if (aboutDialog.open || confirmDialog.open || restoresDialog.open) return;
   showMenu(appMenuEntries(), e.clientX, e.clientY);
 });
 
@@ -677,7 +1116,7 @@ document.addEventListener("keydown", (e) => {
     showAbout();
   } else if (e.key === "Escape") {
     if (isMenuOpen()) hideMenu();
-    else if (confirmDialog.open) return;
+    else if (confirmDialog.open || restoresDialog.open) return;
     else if (scanning) void cancelScan();
     else if (jobRunning) void cancelJob();
   } else if (e.key === "F5" || (e.ctrlKey && (e.key === "r" || e.key === "R"))) {
@@ -696,6 +1135,7 @@ async function init(): Promise<void> {
   } catch (e) {
     setResting(`Could not read application details: ${errorMessage(e)}`);
   }
+  void refreshUndoLink();
 }
 
 void init();

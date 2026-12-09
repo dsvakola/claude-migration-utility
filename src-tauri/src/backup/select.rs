@@ -47,6 +47,8 @@ pub fn select(report: &ScanReport, ids: &[String], env: &[(String, String)]) -> 
                     SourceKind::Folder
                 },
                 skip_rebuildable: item.skip_rebuildable,
+                files: 0,
+                bytes: 0,
             }),
             ItemKind::Tool => out.tools.push(ToolInfo {
                 id: item.id.trim_start_matches("tools:").to_string(),

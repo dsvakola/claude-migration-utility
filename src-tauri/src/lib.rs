@@ -1,6 +1,7 @@
 mod app_info;
 mod backup;
 mod error;
+mod restore;
 mod scanner;
 mod settings;
 #[cfg(test)]
@@ -16,6 +17,9 @@ use backup::control::{BackupProgress, Control, Phase, Tracker};
 use backup::format::{FORMAT, Header};
 use backup::verify::VerifyReport;
 use error::AppError;
+use restore::journal::{JournalSummary, UndoReport};
+use restore::mapping::Rule;
+use restore::{RestoreOptions, RestorePlan, RestoreReport, RuleSuggestion};
 use scanner::{Roots, ScanProgress, ScanReport};
 use settings::AppSettings;
 use tauri::ipc::Channel;
@@ -262,6 +266,26 @@ async fn choose_backup_to_open(app: AppHandle) -> Result<Option<String>, AppErro
         .map(|p| p.display().to_string()))
 }
 
+/// Asks for a folder (for a restore mapping). Returns None when cancelled.
+#[tauri::command]
+async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, AppError> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut d = app
+            .dialog()
+            .file()
+            .set_title("Choose the folder on this PC");
+        if let Some(dir) = start.map(PathBuf::from).filter(|p| p.is_dir()) {
+            d = d.set_directory(dir);
+        }
+        d.blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The folder dialog failed: {e}")))?;
+    Ok(picked
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string()))
+}
+
 fn start_backup_task(state: &BackupState) -> Result<RunningGuard<'_>, AppError> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AppError::Message(
@@ -370,6 +394,144 @@ fn cancel_backup(state: State<'_, BackupState>) {
     state.pause.store(false, Ordering::SeqCst);
 }
 
+fn restores_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
+    Ok(settings_dir(app)?.join("restores"))
+}
+
+fn this_home() -> String {
+    std::env::var("USERPROFILE").unwrap_or_default()
+}
+
+/// What the restore screen needs first: the backup's sources, suggested
+/// path mappings, and running Claude programs.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreSetup {
+    plan: RestorePlan,
+    rules: Vec<RuleSuggestion>,
+    running: Vec<String>,
+}
+
+#[tauri::command]
+async fn prepare_restore(path: String) -> Result<RestoreSetup, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let header = backup::verify::read_header(&PathBuf::from(&path))?;
+        let home = this_home();
+        let drives = restore::this_pc_drives();
+        let system = std::env::var("SystemDrive")
+            .ok()
+            .and_then(|s| s.chars().next())
+            .unwrap_or('C')
+            .to_ascii_uppercase();
+        let rules = restore::suggest_rules(&header, &home, &drives, system);
+        let plain: Vec<Rule> = rules
+            .iter()
+            .map(|r| Rule {
+                from: r.from.clone(),
+                to: r.to.clone(),
+            })
+            .collect();
+        Ok(RestoreSetup {
+            plan: restore::plan(header, &plain, &home, &drives),
+            rules,
+            running: restore::processes::running_claude(),
+        })
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Reading the backup failed: {e}")))?
+}
+
+/// Where each source goes with the edited mappings.
+#[tauri::command]
+async fn preview_restore(path: String, rules: Vec<Rule>) -> Result<RestorePlan, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let header = backup::verify::read_header(&PathBuf::from(&path))?;
+        Ok(restore::plan(
+            header,
+            &rules,
+            &this_home(),
+            &restore::this_pc_drives(),
+        ))
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Reading the backup failed: {e}")))?
+}
+
+/// Claude programs that are running now.
+#[tauri::command]
+async fn running_claude() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(restore::processes::running_claude)
+        .await
+        .unwrap_or_default()
+}
+
+/// Checks the backup, then restores the chosen sources. Replaced files are
+/// kept so the restore can be undone.
+#[tauri::command]
+async fn start_restore(
+    app: AppHandle,
+    state: State<'_, BackupState>,
+    path: String,
+    options: RestoreOptions,
+    on_progress: Channel<BackupProgress>,
+) -> Result<RestoreReport, AppError> {
+    if options.sources.is_empty() {
+        return Err(AppError::Message("Nothing is ticked to restore.".into()));
+    }
+    let records = restores_dir(&app)?;
+    let _guard = start_backup_task(&state)?;
+    let (cancel, pause) = (Arc::clone(&state.cancel), Arc::clone(&state.pause));
+    tauri::async_runtime::spawn_blocking(move || {
+        let backup = PathBuf::from(&path);
+        let header = backup::verify::read_header(&backup)?;
+        let plan = restore::plan(
+            header,
+            &options.rules,
+            &this_home(),
+            &restore::this_pc_drives(),
+        );
+        if let Some(p) = plan
+            .sources
+            .iter()
+            .find(|s| options.sources.contains(&s.index) && !s.problem.is_empty())
+        {
+            return Err(AppError::Message(format!("{}: {}", p.label, p.problem)));
+        }
+        let space = restore::space_problems(&plan, &options.sources);
+        if !space.is_empty() {
+            return Err(AppError::Message(format!(
+                "Not enough free space. {}",
+                space.join(" ")
+            )));
+        }
+        let ctl = Control::new(&cancel, &pause);
+        let mut emit = |p: &BackupProgress| {
+            let _ = on_progress.send(p.clone());
+        };
+        restore::restore(&backup, &options, &records, &ctl, &mut emit)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The restore stopped unexpectedly: {e}")))?
+}
+
+/// Earlier restores, newest first.
+#[tauri::command]
+fn list_restores(app: AppHandle) -> Result<Vec<JournalSummary>, AppError> {
+    Ok(restore::journal::list(&restores_dir(&app)?))
+}
+
+/// Undoes an earlier restore (`id` from list_restores).
+#[tauri::command]
+async fn undo_restore(app: AppHandle, id: String) -> Result<UndoReport, AppError> {
+    if id.is_empty() || id.contains(['\\', '/', ':']) || id.contains("..") {
+        return Err(AppError::Message("Unknown restore.".into()));
+    }
+    let dir = restores_dir(&app)?.join(id);
+    tauri::async_runtime::spawn_blocking(move || restore::journal::undo(&dir))
+        .await
+        .map_err(|e| AppError::Message(format!("The undo stopped unexpectedly: {e}")))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let result = tauri::Builder::default()
@@ -393,7 +555,14 @@ pub fn run() {
             verify_backup,
             read_backup_info,
             pause_backup,
-            cancel_backup
+            cancel_backup,
+            choose_folder,
+            prepare_restore,
+            preview_restore,
+            running_claude,
+            start_restore,
+            list_restores,
+            undo_restore
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

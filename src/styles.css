@@ -1011,3 +1011,264 @@ dialog.confirm h2 {
 .confirm-actions button.primary {
   align-self: auto;
 }
+
+/* ---------- Restore view ---------- */
+
+.restore-view {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.restore-from {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.restore-body {
+  min-height: 0;
+  padding: 12px 18px 16px;
+  overflow: auto;
+}
+
+.section-title {
+  margin: 14px 0 2px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.section-title:first-of-type {
+  margin-top: 4px;
+}
+
+.section-sub {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid;
+  border-radius: 8px;
+}
+
+.banner span {
+  flex: 1;
+  min-width: 0;
+}
+
+.banner.warn {
+  border-color: #f0d28a;
+  background: #fff8e6;
+  color: #6b4b00;
+}
+
+.map-table,
+.src-table {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.map-row,
+.src-row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+}
+
+.map-row:first-child,
+.src-row:first-child {
+  border-top: 0;
+}
+
+.map-row {
+  grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1.4fr) auto;
+}
+
+.map-row.head,
+.src-row.head {
+  background: #f7f9fc;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.map-from {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-from small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.map-arrow {
+  color: var(--muted);
+  text-align: center;
+}
+
+.map-row input[type="text"] {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  user-select: text;
+}
+
+.map-row input[type="text"]:focus {
+  border-color: var(--brand);
+  outline: 1px solid var(--brand);
+}
+
+.map-row.missing input[type="text"] {
+  border-color: #e0b34a;
+}
+
+.src-row {
+  grid-template-columns: 22px minmax(0, 1fr) 90px 90px;
+}
+
+.src-row:hover:not(.head) {
+  background: #f4f7fc;
+}
+
+.src-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+.src-name {
+  min-width: 0;
+}
+
+.src-name strong {
+  font-weight: 600;
+}
+
+.src-name .group {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.src-path {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.src-path b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.src-note {
+  font-size: 12px;
+}
+
+.src-note.exists {
+  color: #8a6100;
+}
+
+.src-note.problem {
+  color: #c62f2f;
+}
+
+.src-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.option input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+.link-button {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.link-button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* ---------- Earlier restores dialog ---------- */
+
+dialog.restores {
+  width: 640px;
+}
+
+.restore-list {
+  max-height: 320px;
+  margin-top: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.restore-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.restore-item:first-child {
+  border-top: 0;
+}
+
+.restore-item div {
+  flex: 1;
+  min-width: 0;
+}
+
+.restore-item small {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -140,6 +140,8 @@ mod tests {
             path: path.display().to_string(),
             kind,
             skip_rebuildable: skip,
+            files: 0,
+            bytes: 0,
         }
     }
 

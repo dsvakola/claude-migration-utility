@@ -236,6 +236,12 @@ pub fn create(
     .map_err(|_| cancelled())?;
     header.planned_files = plan.files.len() as u64;
     header.planned_bytes = plan.bytes;
+    for src in header.sources.iter_mut() {
+        let mine = plan.files.iter().filter(|f| f.source == src.index);
+        let (files, bytes) = mine.fold((0, 0), |(n, b), f| (n + 1, b + f.size));
+        src.files = files;
+        src.bytes = bytes;
+    }
 
     // LZ4 roughly halves text; ask for at least half the size plus a margin.
     let needed = plan.bytes / 2 + (16 << 20);

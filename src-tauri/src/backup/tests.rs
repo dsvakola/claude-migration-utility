@@ -30,6 +30,8 @@ fn source(index: u32, path: &Path, kind: SourceKind) -> SourceInfo {
         path: path.display().to_string(),
         kind,
         skip_rebuildable: true,
+        files: 0,
+        bytes: 0,
     }
 }
 

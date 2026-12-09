@@ -77,6 +77,15 @@ pub fn verify(
     ctl: &Control<'_>,
     t: &mut Tracker<'_>,
 ) -> Result<VerifyReport, AppError> {
+    verify_full(path, ctl, t).map(|(r, _)| r)
+}
+
+/// Like [`verify`], and also returns the file list when it could be read.
+pub fn verify_full(
+    path: &Path,
+    ctl: &Control<'_>,
+    t: &mut Tracker<'_>,
+) -> Result<(VerifyReport, Option<Manifest>), AppError> {
     let file = File::open(path).map_err(|e| AppError::io("open", path, e))?;
     let total = file.metadata().map(|m| m.len()).unwrap_or(0);
     let count = Arc::new(AtomicU64::new(0));
@@ -156,7 +165,7 @@ pub fn verify(
         report
             .problems
             .push("The file list (manifest.json) is missing: the backup was not finished.".into());
-        return Ok(report);
+        return Ok((report, None));
     };
     report.skipped_when_made = manifest.skipped.len() as u64;
     for f in &manifest.files {
@@ -188,5 +197,5 @@ pub fn verify(
             .push(format!("Not in the file list: {name}"));
     }
     report.ok = report.problems.is_empty();
-    Ok(report)
+    Ok((report, Some(manifest)))
 }

@@ -66,15 +66,17 @@
               <li>Verifies every file after restoring</li>
             </ul>
             <div class="mode-actions">
-              <button class="primary" type="button" disabled title="Planned for version 0.3.0"
-                      data-status="Restoring arrives in version 0.3.0">Start restore</button>
+              <button class="primary" type="button" id="restore-button"
+                      data-status="Open a backup file and choose what to restore on this PC">Start restore…</button>
               <button class="secondary" type="button" id="check-file-button"
                       data-status="Check that a backup file is complete and undamaged, without restoring anything">Check a backup file…</button>
             </div>
+            <button class="link-button" type="button" id="undo-list-button" hidden
+                    data-status="Undo an earlier restore: replaced files are put back">Undo a restore…</button>
           </article>
         </section>
-        <p class="note" data-status="Backup and checking are available now; Restore follows in v0.3.0">
-          This version creates and checks backup files. Restore arrives in v0.3.0.
+        <p class="note" data-status="Installing missing tools follows in version 0.4.0">
+          Restore puts every file back and keeps a copy of anything it replaces. Installing missing tools arrives in v0.4.0.
         </p>
       </main>
 
@@ -124,6 +126,47 @@
         </div>
       </section>
 
+      <section class="view restore-view" id="view-restore" hidden>
+        <div class="toolbar" role="toolbar" aria-label="Restore">
+          <button type="button" class="tool" id="restore-back" data-status="Return to the start page">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</button>
+          <span class="tool-sep"></span>
+          <button type="button" class="tool" id="restore-open" data-status="Open a different backup file">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4.2c0-.7.5-1.2 1.2-1.2h3.4l1.5 1.6h5.7c.7 0 1.2.5 1.2 1.2v6.5c0 .7-.5 1.2-1.2 1.2H2.7c-.7 0-1.2-.5-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>Open another backup…</button>
+          <button type="button" class="tool" id="restore-reset" data-status="Put back the suggested places for every drive and the user folder">Suggested places</button>
+          <span class="tool-fill"></span>
+          <span class="restore-from" id="restore-from"></span>
+        </div>
+
+        <div class="restore-body">
+          <div class="banner warn" id="running-banner" hidden>
+            <span id="running-text"></span>
+            <button type="button" class="secondary" id="running-recheck" data-status="Look again for running Claude programs">Check again</button>
+          </div>
+
+          <h3 class="section-title">Where things go</h3>
+          <p class="muted section-sub">Old places on the backed-up PC and where they go on this PC. Change any place you like.</p>
+          <div class="map-table" id="map-table"></div>
+
+          <h3 class="section-title">What to restore</h3>
+          <div class="src-table" id="src-table"></div>
+
+          <label class="option" data-status="Paths inside settings files, CLAUDE.md and project history are changed to the new places">
+            <input type="checkbox" id="update-paths" checked />
+            Update paths inside settings files and project history (recommended)
+          </label>
+        </div>
+
+        <div class="summary">
+          <div class="summary-text">
+            <strong id="restore-selected">Nothing selected</strong>
+            <span id="restore-detail" class="muted"></span>
+          </div>
+          <button class="primary" type="button" id="restore-start" disabled
+                  data-status="Check the backup, then restore the ticked items">Restore…</button>
+        </div>
+      </section>
+
       <section class="view job-view" id="view-job" hidden>
         <div class="job">
           <h2 id="job-title">Creating the backup</h2>
@@ -160,6 +203,7 @@
               <ul id="result-items"></ul>
             </div>
             <div class="job-buttons">
+              <button type="button" class="secondary" id="result-undo" hidden data-status="Put back every file this restore replaced and move aside the files it added">Undo this restore</button>
               <button type="button" class="secondary" id="result-reveal" data-status="Open the folder that holds the backup file">Show in File Explorer</button>
               <button type="button" class="secondary" id="result-back" data-status="Return to the list of items">Back to the list</button>
               <button type="button" class="primary" id="result-done" data-status="Return to the start page">Done</button>
@@ -180,6 +224,15 @@
       <div class="confirm-actions">
         <button class="secondary" type="button" id="confirm-no"></button>
         <button class="primary" type="button" id="confirm-yes"></button>
+      </div>
+    </dialog>
+
+    <dialog class="confirm restores" id="restores-dialog" aria-labelledby="restores-title">
+      <h2 id="restores-title">Earlier restores</h2>
+      <p class="muted">Undo puts back every file a restore replaced. Files it added are moved to the restore record folder, not deleted.</p>
+      <div class="restore-list" id="restore-list"></div>
+      <div class="confirm-actions">
+        <button class="primary" type="button" id="restores-close">Close</button>
       </div>
     </dialog>
 

@@ -35,6 +35,11 @@ pub struct SourceInfo {
     pub path: String,
     pub kind: SourceKind,
     pub skip_rebuildable: bool,
+    /// Files and bytes of this source in the backup (0 in older backups).
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub bytes: u64,
 }
 
 /// A developer tool to install on the new PC (only the name is saved).
