@@ -142,6 +142,14 @@ function showView(view: "home" | "scan" | "job" | "restore"): void {
   jobView.hidden = view !== "job";
   restoreView.hidden = view !== "restore";
   setResting(view === "home" ? READY : restingStatus);
+  if (view === "scan" && report) requestAnimationFrame(() => tree.render());
+  if (view === "home") {
+    const b = el<HTMLButtonElement>("scan-button");
+    b.textContent = report ? "Open scan results" : "Scan this PC";
+    b.dataset.status = report
+      ? "Return to the last scan; its selection is kept (Scan again refreshes it)"
+      : "Find everything that belongs to Claude on this PC";
+  }
 }
 
 // ---------- Scan ----------

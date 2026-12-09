@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "claude-migration-utility"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "blake3",
  "lz4_flex",

@@ -339,6 +339,14 @@ export class ScanTree {
       if (node) html += this.rowHtml(node, i);
     }
     this.rowsEl.innerHTML = html;
+    // Positions are set through the DOM, not style="" attributes: the
+    // content security policy blocks inline style attributes.
+    for (const row of this.rowsEl.children) {
+      const r = row as HTMLElement;
+      r.style.top = `${Number(r.dataset.index) * ROW_HEIGHT}px`;
+      const name = r.firstElementChild as HTMLElement | null;
+      if (name) name.style.paddingLeft = `${Number(r.dataset.indent) + 6}px`;
+    }
   }
 
   private rowHtml(node: Node, i: number): string {
@@ -383,8 +391,8 @@ export class ScanTree {
       ? `<span class="check locked" title="Cannot be selected">${LOCK}</span>`
       : `<span class="check ${state}" role="checkbox" aria-checked="${state === "mixed" ? "mixed" : state === "on"}"></span>`;
 
-    return `<div class="${classes.join(" ")}" data-index="${i}" style="top:${i * ROW_HEIGHT}px" data-status="${escapeHtml(status)}" role="treeitem" aria-level="${node.level + 1}"${hasKids ? ` aria-expanded="${open}"` : ""}>
-<div class="c-name" style="padding-left:${indent + 6}px">${chevron}${check}<span class="icon ${kind}">${ICONS[kind] ?? ""}</span><span class="label" title="${escapeHtml(it?.path ?? node.label)}">${escapeHtml(node.label)}</span></div>
+    return `<div class="${classes.join(" ")}" data-index="${i}" data-indent="${indent}" data-status="${escapeHtml(status)}" role="treeitem" aria-level="${node.level + 1}"${hasKids ? ` aria-expanded="${open}"` : ""}>
+<div class="c-name">${chevron}${check}<span class="icon ${kind}">${ICONS[kind] ?? ""}</span><span class="label" title="${escapeHtml(it?.path ?? node.label)}">${escapeHtml(node.label)}</span></div>
 <div class="c-size">${size}</div><div class="c-files">${files}</div><div class="c-note" title="${escapeHtml(it?.note ?? node.group.description)}">${note}</div></div>`;
   }
 }

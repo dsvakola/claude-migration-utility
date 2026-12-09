@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Same rule as the release build: no inline style attributes. -->
+    <meta http-equiv="Content-Security-Policy" content="style-src-attr 'none'" />
     <link rel="stylesheet" href="/src/styles.css" />
     <title>Claude Migration Utility</title>
     <script type="module" src="/src/main.ts"></script>
