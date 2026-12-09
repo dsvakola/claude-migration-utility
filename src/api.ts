@@ -192,6 +192,8 @@ export interface RestoreOptions {
   sources: number[];
   rules: Rule[];
   updatePaths: boolean;
+  /** Names of the user variables to set. */
+  environment: string[];
 }
 
 /** Mirrors `restore::RestoreReport`. */
@@ -205,6 +207,7 @@ export interface RestoreReport {
   problems: string[];
   cancelled: boolean;
   verified: number;
+  variables: string[];
   journalDir: string;
   durationMs: number;
 }
@@ -218,6 +221,7 @@ export interface RestoreRecord {
   sourceComputer: string;
   files: number;
   replaced: number;
+  variables: number;
   finished: boolean;
   undone: boolean;
 }
@@ -227,8 +231,40 @@ export interface UndoReport {
   putBack: number;
   movedAside: number;
   foldersRemoved: number;
+  variablesRestored: number;
   undoneDir: string;
   problems: string[];
+}
+
+/** Mirrors `prereq::Prerequisite`. */
+export interface Prerequisite {
+  id: string;
+  name: string;
+  oldVersion: string | null;
+  installed: boolean;
+  version: string | null;
+  package: string;
+}
+
+/** Mirrors `prereq::InstallReport`. */
+export interface InstallReport {
+  ok: boolean;
+  already: boolean;
+  restartNeeded: boolean;
+  code: number;
+  message: string;
+  output: string[];
+}
+
+/** Mirrors `restore::env::EnvPlan`. */
+export interface EnvPlan {
+  name: string;
+  backupValue: string;
+  newValue: string;
+  current: string | null;
+  same: boolean;
+  isPath: boolean;
+  added: string[];
 }
 
 /** Commands reject with a user-readable message (Rust `AppError`). */
@@ -285,6 +321,13 @@ export const api = {
     channel.onmessage = onProgress;
     return invoke<RestoreReport>("start_restore", { path, options, onProgress: channel });
   },
+  checkPrerequisites: (path: string): Promise<Prerequisite[]> => invoke<Prerequisite[]>("check_prerequisites", { path }),
+  installPrerequisite: (id: string, oldVersion: string | null, onOutput: (line: string) => void): Promise<InstallReport> => {
+    const channel = new Channel<string>();
+    channel.onmessage = onOutput;
+    return invoke<InstallReport>("install_prerequisite", { id, oldVersion, onOutput: channel });
+  },
+  planEnvironment: (path: string, rules: Rule[]): Promise<EnvPlan[]> => invoke<EnvPlan[]>("plan_environment", { path, rules }),
   listRestores: (): Promise<RestoreRecord[]> => invoke<RestoreRecord[]>("list_restores"),
   undoRestore: (id: string): Promise<UndoReport> => invoke<UndoReport>("undo_restore", { id }),
 };

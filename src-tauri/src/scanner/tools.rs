@@ -238,11 +238,68 @@ fn claude_desktop(local: &Path) -> Tool {
     }
 }
 
+/// Replaces `%NAME%` with the value of that environment variable.
+fn expand_vars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(v) if !name.is_empty() => out.push_str(&v),
+                    _ => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// PATH as stored now (machine and user), so a tool installed after this
+/// program started is still found.
+fn registry_path_dirs() -> Vec<PathBuf> {
+    [
+        (
+            registry::HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+        (registry::HKEY_CURRENT_USER, "Environment"),
+    ]
+    .into_iter()
+    .filter_map(|(root, key)| registry::read_string(root, key, "Path"))
+    .flat_map(|p| {
+        p.split(';')
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| PathBuf::from(expand_vars(d)))
+            .collect::<Vec<_>>()
+    })
+    .collect()
+}
+
 /// Detects all tools, running the version checks in parallel.
 pub fn detect(home: &Path, local: &Path) -> Vec<Tool> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
+    for d in registry_path_dirs() {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
     dirs.extend(extra_dirs(home, local));
 
     let mut tools = vec![claude_desktop(local)];
@@ -304,6 +361,18 @@ mod tests {
         );
         assert_eq!(version_from("Python 3.14.0").as_deref(), Some("3.14.0"));
         assert_eq!(version_from("no version here"), None);
+    }
+
+    #[test]
+    fn variables_in_paths_are_expanded() {
+        let windir = std::env::var("SystemRoot").unwrap_or_default();
+        assert_eq!(
+            expand_vars(r"%SystemRoot%\System32"),
+            format!(r"{windir}\System32")
+        );
+        assert_eq!(expand_vars(r"%NO_SUCH_VAR_X%"), r"%NO_SUCH_VAR_X%");
+        assert_eq!(expand_vars("50%"), "50%");
+        assert!(!registry_path_dirs().is_empty());
     }
 
     #[test]

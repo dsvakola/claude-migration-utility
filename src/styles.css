@@ -1272,3 +1272,60 @@ dialog.restores {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Programs and variables ---------- */
+
+.prq-row {
+  grid-template-columns: minmax(0, 1fr) 190px 120px;
+}
+
+.prq-row .state {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prq-row .state.ok {
+  color: #1e8e4a;
+}
+
+.prq-row .state.missing {
+  color: #8a6100;
+}
+
+.prq-row .state.failed {
+  color: #c62f2f;
+}
+
+.prq-row .src-path {
+  white-space: nowrap;
+}
+
+.prq-row button {
+  justify-self: end;
+  min-width: 96px;
+}
+
+.prq-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.env-row {
+  grid-template-columns: 22px minmax(0, 1fr);
+}
+
+.env-value {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.env-value b {
+  color: var(--text);
+  font-weight: 500;
+}

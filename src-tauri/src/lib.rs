@@ -1,6 +1,7 @@
 mod app_info;
 mod backup;
 mod error;
+mod prereq;
 mod restore;
 mod scanner;
 mod settings;
@@ -508,10 +509,68 @@ async fn start_restore(
         let mut emit = |p: &BackupProgress| {
             let _ = on_progress.send(p.clone());
         };
-        restore::restore(&backup, &options, &records, &ctl, &mut emit)
+        restore::restore(
+            &backup,
+            &options,
+            &records,
+            restore::env::USER_ENV_KEY,
+            &ctl,
+            &mut emit,
+        )
     })
     .await
     .map_err(|e| AppError::Message(format!("The restore stopped unexpectedly: {e}")))?
+}
+
+/// Programs from the backup and whether this PC has them.
+#[tauri::command]
+async fn check_prerequisites(path: String) -> Result<Vec<prereq::Prerequisite>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let header = backup::verify::read_header(&PathBuf::from(&path))?;
+        let home = PathBuf::from(this_home());
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(r"AppData\Local"));
+        Ok(prereq::check(&header.tools, &home, &local))
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Checking the programs failed: {e}")))?
+}
+
+/// Installs one program with winget; each output line is sent to `on_output`.
+#[tauri::command]
+async fn install_prerequisite(
+    state: State<'_, BackupState>,
+    id: String,
+    old_version: Option<String>,
+    on_output: Channel<String>,
+) -> Result<prereq::InstallReport, AppError> {
+    let _guard = start_backup_task(&state)?;
+    let (cancel, pause) = (Arc::clone(&state.cancel), Arc::clone(&state.pause));
+    tauri::async_runtime::spawn_blocking(move || {
+        let ctl = Control::new(&cancel, &pause);
+        let mut send = |l: &str| {
+            let _ = on_output.send(l.to_string());
+        };
+        prereq::install(&id, old_version.as_deref(), &ctl, &mut send)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("The installation stopped unexpectedly: {e}")))?
+}
+
+/// How the backup's user variables would be set on this PC.
+#[tauri::command]
+async fn plan_environment(
+    path: String,
+    rules: Vec<Rule>,
+) -> Result<Vec<restore::env::EnvPlan>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let header = backup::verify::read_header(&PathBuf::from(&path))?;
+        let m = restore::mapping::Mapper::new(&rules);
+        Ok(restore::env::plan_for_user(&header.environment, &m))
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Reading the backup failed: {e}")))?
 }
 
 /// Earlier restores, newest first.
@@ -562,6 +621,9 @@ pub fn run() {
             running_claude,
             start_restore,
             list_restores,
+            check_prerequisites,
+            install_prerequisite,
+            plan_environment,
             undo_restore
         ])
         .run(tauri::generate_context!());

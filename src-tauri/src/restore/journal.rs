@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::env::{self, EnvChange};
 use crate::error::AppError;
 
 pub const FILE_NAME: &str = "journal.json";
@@ -35,6 +36,16 @@ pub struct Journal {
     pub entries: Vec<Entry>,
     /// Folders the restore created, outermost first.
     pub created_dirs: Vec<String>,
+    /// User variables the restore set, with their earlier values.
+    #[serde(default)]
+    pub env: Vec<EnvChange>,
+    /// Registry key the variables were written to.
+    #[serde(default = "default_env_key")]
+    pub env_key: String,
+}
+
+fn default_env_key() -> String {
+    env::USER_ENV_KEY.to_string()
 }
 
 /// Short description for the list of earlier restores.
@@ -48,6 +59,7 @@ pub struct JournalSummary {
     pub source_computer: String,
     pub files: u64,
     pub replaced: u64,
+    pub variables: u64,
     pub finished: bool,
     pub undone: bool,
 }
@@ -58,6 +70,7 @@ pub struct UndoReport {
     pub put_back: u64,
     pub moved_aside: u64,
     pub folders_removed: u64,
+    pub variables_restored: u64,
     pub undone_dir: String,
     pub problems: Vec<String>,
 }
@@ -98,6 +111,7 @@ impl Journal {
             source_computer: self.source_computer.clone(),
             files: self.entries.len() as u64,
             replaced: self.entries.iter().filter(|e| e.saved.is_some()).count() as u64,
+            variables: self.env.len() as u64,
             finished: self.finished,
             undone: self.undone,
         }
@@ -174,6 +188,14 @@ pub fn undo(dir: &Path) -> Result<UndoReport, AppError> {
         };
         if let Err(err) = result {
             r.problems.push(format!("{}: {err}", e.target));
+        }
+    }
+    if !j.env.is_empty() {
+        let (done, problems) = env::undo(&j.env, &j.env_key);
+        r.variables_restored = done;
+        r.problems.extend(problems);
+        if j.env_key == env::USER_ENV_KEY {
+            env::announce();
         }
     }
     for d in j.created_dirs.iter().rev() {

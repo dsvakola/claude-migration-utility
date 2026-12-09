@@ -2,6 +2,7 @@
 //! (mapped) places on this PC, keeps a copy of every file it replaces, and
 //! checks every written file afterwards.
 
+pub mod env;
 pub mod journal;
 pub mod mapping;
 pub mod processes;
@@ -82,6 +83,9 @@ pub struct RestoreOptions {
     pub sources: Vec<u32>,
     pub rules: Vec<Rule>,
     pub update_paths: bool,
+    /// Names of the user variables to set.
+    #[serde(default)]
+    pub environment: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -96,6 +100,8 @@ pub struct RestoreReport {
     pub problems: Vec<String>,
     pub cancelled: bool,
     pub verified: u64,
+    /// Variables that were set.
+    pub variables: Vec<String>,
     pub journal_dir: String,
     pub duration_ms: u64,
 }
@@ -501,6 +507,7 @@ pub fn restore(
     backup: &Path,
     opts: &RestoreOptions,
     journal_root: &Path,
+    env_key: &str,
     ctl: &Control<'_>,
     emit: Emit<'_>,
 ) -> Result<RestoreReport, AppError> {
@@ -562,6 +569,8 @@ pub fn restore(
             undone: false,
             entries: Vec::new(),
             created_dirs: Vec::new(),
+            env: Vec::new(),
+            env_key: env_key.to_string(),
         },
         jdir: jdir.clone(),
         saved_n: 0,
@@ -648,6 +657,19 @@ pub fn restore(
             t.bytes(1);
         }
         t.send();
+    }
+
+    // 4. User variables, last: only when the files are in place.
+    if !ctx.report.cancelled && !opts.environment.is_empty() {
+        let (changes, problems) = env::apply(&header.environment, &opts.environment, &m, env_key);
+        ctx.report.variables = changes.iter().map(|c| c.name.clone()).collect();
+        for p in problems {
+            ctx.problem(p);
+        }
+        if !changes.is_empty() && env_key == env::USER_ENV_KEY {
+            env::announce();
+        }
+        ctx.journal.env = changes;
     }
 
     ctx.journal.finished = !ctx.report.cancelled;

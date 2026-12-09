@@ -75,8 +75,8 @@
                     data-status="Undo an earlier restore: replaced files are put back">Undo a restore…</button>
           </article>
         </section>
-        <p class="note" data-status="Installing missing tools follows in version 0.4.0">
-          Restore puts every file back and keeps a copy of anything it replaces. Installing missing tools arrives in v0.4.0.
+        <p class="note" data-status="Every restore can be undone from the start page">
+          Restore installs missing programs, puts every file back and keeps a copy of anything it replaces.
         </p>
       </main>
 
@@ -144,12 +144,26 @@
             <button type="button" class="secondary" id="running-recheck" data-status="Look again for running Claude programs">Check again</button>
           </div>
 
+          <h3 class="section-title">Programs on this PC</h3>
+          <p class="muted section-sub">Programs the backed-up PC had. Missing ones are installed with winget (Windows Package Manager); Windows may ask for permission.</p>
+          <div class="src-table" id="prq-table"></div>
+          <div class="prq-actions">
+            <button type="button" class="secondary" id="prq-install-all" data-status="Install every missing program, one after another">Install all missing</button>
+            <button type="button" class="secondary" id="prq-recheck" data-status="Look again for the programs on this PC">Check again</button>
+          </div>
+
           <h3 class="section-title">Where things go</h3>
           <p class="muted section-sub">Old places on the backed-up PC and where they go on this PC. Change any place you like.</p>
           <div class="map-table" id="map-table"></div>
 
           <h3 class="section-title">What to restore</h3>
           <div class="src-table" id="src-table"></div>
+
+          <div id="env-section" hidden>
+            <h3 class="section-title">User variables</h3>
+            <p class="muted section-sub">PATH entries are added to this PC's PATH; nothing is removed. Undo puts the earlier values back.</p>
+            <div class="src-table" id="env-table"></div>
+          </div>
 
           <label class="option" data-status="Paths inside settings files, CLAUDE.md and project history are changed to the new places">
             <input type="checkbox" id="update-paths" checked />

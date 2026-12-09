@@ -69,7 +69,10 @@ fn old_pc(t: &TempDir) -> Old {
             source(2, &proj, SourceKind::Folder),
         ],
         tools: Vec::new(),
-        environment: Vec::new(),
+        environment: vec![crate::backup::format::EnvVar {
+            name: "PNPM_HOME".into(),
+            value: home.join("pnpm").display().to_string(),
+        }],
         planned_files: 0,
         planned_bytes: 0,
     };
@@ -93,11 +96,22 @@ fn rules(t: &TempDir) -> Vec<Rule> {
     ]
 }
 
+/// A registry key of its own for each test's variables.
+fn env_key(t: &TempDir) -> String {
+    let tag = t
+        .path()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!(r"Software\VidyasagarAcademy\{tag}")
+}
+
 fn run_restore(t: &TempDir, old: &Old, cancel: &AtomicBool) -> RestoreReport {
     let opts = RestoreOptions {
         sources: vec![0, 1, 2],
         rules: rules(t),
         update_paths: true,
+        environment: vec!["PNPM_HOME".into()],
     };
     let p = AtomicBool::new(false);
     let mut e = no_emit();
@@ -105,6 +119,7 @@ fn run_restore(t: &TempDir, old: &Old, cancel: &AtomicBool) -> RestoreReport {
         &old.backup,
         &opts,
         &t.path().join("records"),
+        &env_key(t),
         &Control::new(cancel, &p),
         &mut e,
     )
@@ -150,6 +165,15 @@ fn restores_to_mapped_places_and_updates_paths() {
     assert_eq!(r.paths_updated.len(), 3);
     // The old PC is untouched.
     assert!(old.home.join(".claude.json").is_file() && old.proj.join("CLAUDE.md").is_file());
+
+    // The chosen variable is set, with its path mapped.
+    use crate::scanner::registry::{self, HKEY_CURRENT_USER};
+    assert_eq!(r.variables, vec!["PNPM_HOME".to_string()]);
+    assert_eq!(
+        registry::read_string(HKEY_CURRENT_USER, &env_key(&t), "PNPM_HOME"),
+        Some(new_home.join("pnpm").display().to_string())
+    );
+    registry::delete_tree(HKEY_CURRENT_USER, &env_key(&t));
 }
 
 #[test]
@@ -206,6 +230,12 @@ fn replaced_files_are_kept_and_undo_puts_everything_back() {
         journal::undo(Path::new(&r.journal_dir)).is_err(),
         "only once"
     );
+
+    // The variable set by the first restore is removed again.
+    use crate::scanner::registry::{self, HKEY_CURRENT_USER};
+    assert_eq!(u.variables_restored, 1);
+    assert!(registry::read_string(HKEY_CURRENT_USER, &env_key(&t), "PNPM_HOME").is_none());
+    registry::delete_tree(HKEY_CURRENT_USER, &env_key(&t));
 }
 
 #[test]
@@ -218,6 +248,7 @@ fn cancelled_restore_can_be_undone() {
         sources: vec![2],
         rules: rules(&t),
         update_paths: true,
+        environment: Vec::new(),
     };
     let p = AtomicBool::new(false);
     let mut e = no_emit();
@@ -225,6 +256,7 @@ fn cancelled_restore_can_be_undone() {
         &old.backup,
         &opts,
         &t.path().join("records"),
+        &env_key(&t),
         &Control::new(&cancel, &p),
         &mut e,
     );
@@ -245,6 +277,7 @@ fn damaged_backup_restores_nothing() {
         sources: vec![0, 1, 2],
         rules: rules(&t),
         update_paths: true,
+        environment: Vec::new(),
     };
     let (c, p) = (AtomicBool::new(false), AtomicBool::new(false));
     let mut e = no_emit();
@@ -253,6 +286,7 @@ fn damaged_backup_restores_nothing() {
             &old.backup,
             &opts,
             &t.path().join("records"),
+            &env_key(&t),
             &Control::new(&c, &p),
             &mut e
         )
@@ -345,6 +379,7 @@ fn real_pc_restore() {
         sources: h.sources.iter().map(|s| s.index).collect(),
         rules,
         update_paths: true,
+        environment: Vec::new(),
     };
     let (c, pz) = (AtomicBool::new(false), AtomicBool::new(false));
     let mut e = no_emit();
@@ -353,6 +388,7 @@ fn real_pc_restore() {
         &backup,
         &opts,
         &out.join("records"),
+        r"Software\VidyasagarAcademy\CMU-Real-Test",
         &Control::new(&c, &pz),
         &mut e,
     )

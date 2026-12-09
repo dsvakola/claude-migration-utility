@@ -5,6 +5,9 @@ import {
   type BackupPhase,
   type BackupProgress,
   type BackupReport,
+  type EnvPlan,
+  type InstallReport,
+  type Prerequisite,
   type RestoreRecord,
   type RestoreReport,
   type RestoreSetup,
@@ -785,7 +788,7 @@ function updateRestoreSummary(): void {
   el("restore-detail").textContent =
     `${plural(list.length, "item")} of ${sources.length} selected` +
     (blocked ? ` · ${plural(blocked, "item")} need a new place first` : "");
-  restoreStart.disabled = list.length === 0 || jobRunning;
+  restoreStart.disabled = list.length === 0 || jobRunning || installingId !== null;
 }
 
 function showRunning(names: string[]): void {
@@ -807,6 +810,7 @@ async function refreshPreview(): Promise<void> {
     if (seq !== previewSeq) return;
     sources = plan.sources;
     renderSources();
+    void loadEnv();
   } catch (e) {
     setStatus(errorMessage(e));
   }
@@ -840,6 +844,13 @@ async function openRestore(): Promise<void> {
     renderMap();
     renderSources();
     showRunning(s.running);
+    prereqs = [];
+    installResult.clear();
+    envPlans = [];
+    envTouched = false;
+    renderEnv();
+    void loadPrereqs();
+    void loadEnv();
     showView("restore");
     setResting(`Backup opened: ${plural(sources.length, "folder or file", "folders and files")}. Check the places, then click Restore.`);
   } catch (e) {
@@ -895,6 +906,7 @@ async function startRestore(): Promise<void> {
     "Restore now?",
     `<p>${plural(list.length, "item")}, ${plural(files, "file")} (${formatBytes(bytes)}) will be restored to these places:</p>
      <ul>${list.map((s) => `<li>${escapeHtml(s.to)}</li>`).join("")}</ul>
+     ${envChosen.size && envPlans.some((v) => envChosen.has(v.name) && !v.same) ? `<p>User variables to set: ${escapeHtml(envPlans.filter((v) => envChosen.has(v.name) && !v.same).map((v) => v.name).join(", "))}.</p>` : ""}
      <p>The backup file is checked first. ${existing ? `${plural(existing, "place")} already exist${existing === 1 ? "s" : ""}: every file that differs is copied to a restore record before it is replaced. ` : ""}You can undo the whole restore afterwards.</p>`,
     "Restore",
     "Cancel",
@@ -908,7 +920,12 @@ async function startRestore(): Promise<void> {
     showRestoreResult(
       await api.startRestore(
         restorePath,
-        { sources: list.map((s) => s.index), rules: rules.map(({ from, to }) => ({ from, to })), updatePaths: updatePaths.checked },
+        {
+          sources: list.map((s) => s.index),
+          rules: rules.map(({ from, to }) => ({ from, to })),
+          updatePaths: updatePaths.checked,
+          environment: envPlans.filter((v) => envChosen.has(v.name) && !v.same).map((v) => v.name),
+        },
         onJobProgress,
       ),
     );
@@ -930,6 +947,7 @@ function showRestoreResult(r: RestoreReport): void {
   if (r.replaced) facts.push(["Replaced", `${plural(r.replaced, "file")} (earlier versions kept in the restore record)`]);
   if (r.pathsUpdated.length) facts.push(["Paths updated in", plural(r.pathsUpdated.length, "settings file")]);
   if (r.historyRenamed) facts.push(["Project history moved", plural(r.historyRenamed, "project")]);
+  if (r.variables.length) facts.push(["Variables set", r.variables.join(", ")]);
   facts.push(["Check after restoring", r.cancelled ? "Not done (stopped)" : `${formatCount(r.verified)} of ${plural(r.written, "file")} read back and matched`]);
   facts.push(["Time taken", timeText(r.durationMs / 1000)]);
   facts.push(["Restore record", r.journalDir]);
@@ -971,6 +989,7 @@ async function undoRestore(rec: { id: string; files: number; replaced: number; c
       ["Put back", plural(u.putBack, "earlier file")],
       ["Moved aside", `${plural(u.movedAside, "file")} → ${u.undoneDir}`],
       ["Empty folders removed", formatCount(u.foldersRemoved)],
+      ...(u.variablesRestored ? ([["Variables put back", formatCount(u.variablesRestored)]] as Fact[]) : []),
     ];
     showResult(u.problems.length ? "warn" : "ok", u.problems.length ? "Undone, with problems" : "The restore was undone", "", facts, "Problems", u.problems);
     resultReveal.hidden = u.movedAside === 0;
@@ -1003,7 +1022,7 @@ async function showRestores(): Promise<void> {
         .map(
           (r, i) => `<div class="restore-item">
         <div><strong>${escapeHtml(r.createdLocal)}</strong> — from ${escapeHtml(r.sourceComputer)}
-          <small>${plural(r.files, "file")} written, ${formatCount(r.replaced)} replaced${r.finished ? "" : " · stopped part way"} · ${escapeHtml(lastPart(r.backup))}</small></div>
+          <small>${plural(r.files, "file")} written, ${formatCount(r.replaced)} replaced${r.variables ? `, ${plural(r.variables, "variable")}` : ""}${r.finished ? "" : " · stopped part way"} · ${escapeHtml(lastPart(r.backup))}</small></div>
         <button type="button" class="secondary" data-undo="${i}" ${r.undone ? "disabled" : ""}>${r.undone ? "Undone" : "Undo"}</button>
       </div>`,
         )
@@ -1100,6 +1119,197 @@ resultUndo.addEventListener("click", () => {
     const rec = list.find((r) => r.id === id);
     if (rec) void undoRestore(rec);
   });
+});
+
+// ---------- Programs and user variables (restore) ----------
+
+const prqTable = el<HTMLDivElement>("prq-table");
+const prqInstallAll = el<HTMLButtonElement>("prq-install-all");
+const prqRecheck = el<HTMLButtonElement>("prq-recheck");
+const envSection = el<HTMLDivElement>("env-section");
+const envTable = el<HTMLDivElement>("env-table");
+
+let prereqs: Prerequisite[] = [];
+let prqChecking = false;
+let installingId: string | null = null;
+let installLine = "";
+const installResult = new Map<string, InstallReport | string>();
+let envPlans: EnvPlan[] = [];
+const envChosen = new Set<string>();
+let envTouched = false;
+
+/** Missing, installable, and not installed during this session. */
+function needsInstall(p: Prerequisite): boolean {
+  const r = installResult.get(p.id);
+  return !p.installed && !!p.package && !(typeof r === "object" && r.ok);
+}
+
+function prqState(p: Prerequisite): [string, string] {
+  if (installingId === p.id) return ["state", installLine || "Starting winget…"];
+  const r = installResult.get(p.id);
+  if (typeof r === "string") return ["state failed", r];
+  if (r && !r.ok) return ["state failed", r.message];
+  if (p.installed) {
+    const v = p.version ? ` ${p.version}` : "";
+    return ["state ok", r?.restartNeeded ? `Installed${v} · restart Windows` : `Installed${v}`];
+  }
+  if (r?.ok) return ["state ok", r.restartNeeded ? "Installed · restart Windows" : "Installed just now"];
+  return ["state missing", p.package ? "Not installed" : "Not installed · install it by hand"];
+}
+
+function renderPrereqs(): void {
+  if (prqChecking && prereqs.length === 0) {
+    prqTable.innerHTML = `<div class="src-row prq-row"><div class="muted">Looking for the programs on this PC…</div><div></div><div></div></div>`;
+    return;
+  }
+  const busy = installingId !== null || jobRunning;
+  const rows = prereqs.map((p) => {
+    const [cls, text] = prqState(p);
+    const was = p.oldVersion ? `Version ${p.oldVersion} on the old PC` : "On the old PC";
+    const button =
+      installingId === p.id
+        ? `<button type="button" class="secondary" data-stop="1" data-status="Stop this installation">Stop</button>`
+        : needsInstall(p)
+          ? `<button type="button" class="secondary" data-install="${escapeHtml(p.id)}" ${busy ? "disabled" : ""} data-status="Install ${escapeHtml(p.name)} with winget (${escapeHtml(p.package)})">Install</button>`
+          : "";
+    return `<div class="src-row prq-row" data-prq="${escapeHtml(p.id)}">
+      <div class="src-name"><strong>${escapeHtml(p.name)}</strong><div class="src-path">${escapeHtml(was)}${p.package ? ` · ${escapeHtml(p.package)}` : ""}</div></div>
+      <div class="${cls}" title="${escapeHtml(text)}">${escapeHtml(text)}</div>
+      <div>${button}</div>
+    </div>`;
+  });
+  prqTable.innerHTML = rows.join("") || `<div class="src-row prq-row"><div class="muted">The backup lists no programs.</div><div></div><div></div></div>`;
+  const missing = prereqs.filter(needsInstall);
+  prqInstallAll.disabled = busy || missing.length === 0;
+  prqRecheck.disabled = busy || prqChecking;
+}
+
+async function loadPrereqs(): Promise<void> {
+  if (!restorePath) return;
+  prqChecking = true;
+  renderPrereqs();
+  try {
+    prereqs = await api.checkPrerequisites(restorePath);
+  } catch (e) {
+    setStatus(errorMessage(e));
+  } finally {
+    prqChecking = false;
+    renderPrereqs();
+  }
+}
+
+async function confirmInstall(list: Prerequisite[]): Promise<boolean> {
+  return confirmBox(
+    list.length === 1 ? `Install ${list[0]?.name ?? ""}?` : `Install ${list.length} programs?`,
+    `<ul>${list.map((p) => `<li>${escapeHtml(p.name)} <span class="muted">(${escapeHtml(p.package)})</span></li>`).join("")}</ul>
+     <p>winget downloads each program from its publisher and accepts its licence for you. Windows may ask for permission; click <b>Yes</b> there. This needs an internet connection.</p>`,
+    "Install",
+    "Cancel",
+  );
+}
+
+async function installOne(p: Prerequisite): Promise<boolean> {
+  installingId = p.id;
+  installLine = "";
+  installResult.delete(p.id);
+  renderPrereqs();
+  updateRestoreSummary();
+  setStatus(`Installing ${p.name}…`);
+  let ok = false;
+  try {
+    const r = await api.installPrerequisite(p.id, p.oldVersion, (line) => {
+      installLine = line;
+      const row = prqTable.querySelector<HTMLElement>(`[data-prq="${CSS.escape(p.id)}"] .state`);
+      if (row) {
+        row.textContent = line;
+        row.title = line;
+      }
+    });
+    installResult.set(p.id, r);
+    ok = r.ok;
+    setStatus(`${p.name}: ${r.message}`);
+  } catch (e) {
+    installResult.set(p.id, errorMessage(e));
+    setStatus(`${p.name}: ${errorMessage(e)}`);
+  } finally {
+    installingId = null;
+    renderPrereqs();
+    updateRestoreSummary();
+  }
+  return ok;
+}
+
+async function installPrereqs(list: Prerequisite[]): Promise<void> {
+  if (list.length === 0 || installingId || jobRunning) return;
+  if (!(await confirmInstall(list))) return;
+  let done = 0;
+  for (const p of list) {
+    const ok = await installOne(p);
+    if (ok) done++;
+    else if (String(installResult.get(p.id)).startsWith("The installation was stopped")) break;
+  }
+  await loadPrereqs();
+  setResting(`${plural(done, "program")} of ${list.length} installed`);
+}
+
+function renderEnv(): void {
+  envSection.hidden = envPlans.length === 0;
+  envTable.innerHTML = envPlans
+    .map((v) => {
+      const on = envChosen.has(v.name) && !v.same;
+      const detail = v.same
+        ? "Already set on this PC"
+        : v.isPath
+          ? `Adds ${plural(v.added.length, "entry", "entries")}: <b>${escapeHtml(v.added.join("; "))}</b>`
+          : `${v.current === null ? "New" : `Now: ${escapeHtml(v.current)}`} → <b>${escapeHtml(v.newValue)}</b>`;
+      return `<div class="src-row env-row" data-env="${escapeHtml(v.name)}" data-status="${escapeHtml(v.isPath ? v.added.join("; ") || v.name : `${v.name} = ${v.newValue}`)}">
+        <input type="checkbox" ${on ? "checked" : ""} ${v.same ? "disabled" : ""} aria-label="Set ${escapeHtml(v.name)}" />
+        <div class="src-name"><strong>${escapeHtml(v.name)}</strong><div class="env-value">${detail}</div></div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function loadEnv(): Promise<void> {
+  if (!restorePath) return;
+  try {
+    envPlans = await api.planEnvironment(restorePath, rules.map(({ from, to }) => ({ from, to })));
+    if (!envTouched) {
+      envChosen.clear();
+      for (const v of envPlans) if (!v.same) envChosen.add(v.name);
+    }
+    renderEnv();
+  } catch (e) {
+    setStatus(errorMessage(e));
+  }
+}
+
+prqTable.addEventListener("click", (e) => {
+  const t = e.target as Element;
+  if (t.closest("button[data-stop]")) {
+    void api.cancelBackup();
+    setStatus("Stopping the installation…");
+    return;
+  }
+  const b = t.closest<HTMLButtonElement>("button[data-install]");
+  const p = b && !b.disabled ? prereqs.find((x) => x.id === b.dataset.install) : undefined;
+  if (p) void installPrereqs([p]);
+});
+prqInstallAll.addEventListener("click", () => {
+  void installPrereqs(prereqs.filter(needsInstall));
+});
+prqRecheck.addEventListener("click", () => {
+  installResult.clear();
+  void loadPrereqs().then(() => setStatus("Programs checked again"));
+});
+envTable.addEventListener("change", (e) => {
+  const input = e.target as HTMLInputElement;
+  const row = input.closest<HTMLElement>("[data-env]");
+  const name = row?.dataset.env;
+  if (!name) return;
+  envTouched = true;
+  if (input.checked) envChosen.add(name);
+  else envChosen.delete(name);
 });
 
 // ---------- Global context menu and keyboard ----------
