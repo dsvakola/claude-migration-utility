@@ -178,6 +178,17 @@ export interface RestorePlan {
   header: BackupHeader;
   sources: SourcePlan[];
   newHome: string;
+  free: { drive: string; free: number }[];
+  sizesKnown: boolean;
+}
+
+/** Mirrors `restore::SpaceIssue`. */
+export interface SpaceIssue {
+  drive: string;
+  needed: number;
+  free: number;
+  estimated: boolean;
+  message: string;
 }
 
 /** Mirrors `RestoreSetup` in lib.rs. */
@@ -222,6 +233,7 @@ export interface RestoreRecord {
   files: number;
   replaced: number;
   variables: number;
+  bytes: number;
   finished: boolean;
   undone: boolean;
 }
@@ -328,6 +340,9 @@ export const api = {
     return invoke<InstallReport>("install_prerequisite", { id, oldVersion, onOutput: channel });
   },
   planEnvironment: (path: string, rules: Rule[]): Promise<EnvPlan[]> => invoke<EnvPlan[]>("plan_environment", { path, rules }),
+  checkSpace: (path: string, rules: Rule[], sources: number[]): Promise<SpaceIssue[]> =>
+    invoke<SpaceIssue[]>("check_space", { path, rules, sources }),
+  removeRestoreRecord: (id: string): Promise<void> => invoke<void>("remove_restore_record", { id }),
   listRestores: (): Promise<RestoreRecord[]> => invoke<RestoreRecord[]>("list_restores"),
   undoRestore: (id: string): Promise<UndoReport> => invoke<UndoReport>("undo_restore", { id }),
 };

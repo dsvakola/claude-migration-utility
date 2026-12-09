@@ -12,6 +12,7 @@ import {
   type RestoreReport,
   type RestoreSetup,
   type RuleSuggestion,
+  type SpaceIssue,
   type SourcePlan,
   type ScanItem,
   type ScanProgress,
@@ -777,14 +778,56 @@ function picked(): SourcePlan[] {
   return sources.filter((s) => chosen.has(s.index) && !s.problem);
 }
 
+let spaceIssues: SpaceIssue[] = [];
+/** Whole backup size when the backup has no per-item sizes, else null. */
+let unsizedTotal: number | null = null;
+let spaceTimer = 0;
+let spaceSeq = 0;
+
+function showSpace(): void {
+  const banner = el<HTMLDivElement>("space-banner");
+  banner.hidden = spaceIssues.length === 0;
+  const hard = spaceIssues.filter((i) => !i.estimated);
+  el("space-text").textContent = spaceIssues.length
+    ? `Low disk space. ${spaceIssues.map((i) => i.message).join(" ")} ${hard.length ? "Free some space, choose another place, or tick fewer items." : "Check that there is enough room before restoring."}`
+    : "";
+}
+
+function scheduleSpaceCheck(): void {
+  window.clearTimeout(spaceTimer);
+  spaceTimer = window.setTimeout(() => void refreshSpace(), 250);
+}
+
+async function refreshSpace(): Promise<SpaceIssue[]> {
+  if (!restorePath) return [];
+  const seq = ++spaceSeq;
+  try {
+    const issues = await api.checkSpace(
+      restorePath,
+      rules.map(({ from, to }) => ({ from, to })),
+      picked().map((s) => s.index),
+    );
+    if (seq === spaceSeq) {
+      spaceIssues = issues;
+      showSpace();
+    }
+    return issues;
+  } catch {
+    return [];
+  }
+}
+
 function updateRestoreSummary(): void {
+  scheduleSpaceCheck();
   const list = picked();
   const files = list.reduce((n, s) => n + s.files, 0);
   const bytes = list.reduce((n, s) => n + s.bytes, 0);
   const blocked = sources.filter((s) => chosen.has(s.index) && s.problem).length;
-  el("restore-selected").textContent = list.length
-    ? `Selected: ${formatBytes(bytes)} in ${plural(files, "file")}`
-    : "Nothing selected";
+  el("restore-selected").textContent = !list.length
+    ? "Nothing selected"
+    : unsizedTotal !== null
+      ? `Selected: size not recorded (whole backup ${formatBytes(unsizedTotal)})`
+      : `Selected: ${formatBytes(bytes)} in ${plural(files, "file")}`;
   el("restore-detail").textContent =
     `${plural(list.length, "item")} of ${sources.length} selected` +
     (blocked ? ` · ${plural(blocked, "item")} need a new place first` : "");
@@ -809,6 +852,7 @@ async function refreshPreview(): Promise<void> {
     const plan = await api.previewRestore(restorePath, rules.map(({ from, to }) => ({ from, to })));
     if (seq !== previewSeq) return;
     sources = plan.sources;
+    unsizedTotal = plan.sizesKnown ? null : plan.header.plannedBytes;
     renderSources();
     void loadEnv();
   } catch (e) {
@@ -837,6 +881,7 @@ async function openRestore(): Promise<void> {
     setup = s;
     rules = s.rules.map((r) => ({ ...r }));
     sources = s.plan.sources;
+    unsizedTotal = s.plan.sizesKnown ? null : s.plan.header.plannedBytes;
     chosen.clear();
     for (const src of sources) if (!src.problem) chosen.add(src.index);
     const h = s.plan.header;
@@ -844,6 +889,8 @@ async function openRestore(): Promise<void> {
     renderMap();
     renderSources();
     showRunning(s.running);
+    spaceIssues = [];
+    showSpace();
     prereqs = [];
     installResult.clear();
     envPlans = [];
@@ -899,12 +946,30 @@ async function startRestore(): Promise<void> {
       return;
     }
   }
+  const space = await refreshSpace();
+  const hard = space.filter((i) => !i.estimated);
+  if (hard.length > 0) {
+    setResting(`Not enough free space. ${hard.map((i) => i.message).join(" ")}`);
+    return;
+  }
+  if (space.length > 0) {
+    const go = await confirmBox(
+      "There may not be enough room",
+      `<p>${space.map((i) => escapeHtml(i.message)).join("<br />")}</p><p>This backup was made before sizes were recorded per item, so the exact room needed is not known. If a drive fills up, the restore stops and can be undone.</p>`,
+      "Restore anyway",
+      "Go back",
+    );
+    if (!go) {
+      setStatus("Free some space, then click Restore again.");
+      return;
+    }
+  }
   const files = list.reduce((n, s) => n + s.files, 0);
   const bytes = list.reduce((n, s) => n + s.bytes, 0);
   const existing = list.filter((s) => s.exists).length;
   const ok = await confirmBox(
     "Restore now?",
-    `<p>${plural(list.length, "item")}, ${plural(files, "file")} (${formatBytes(bytes)}) will be restored to these places:</p>
+    `<p>${plural(list.length, "item")}${unsizedTotal === null ? `, ${plural(files, "file")} (${formatBytes(bytes)})` : ""} will be restored to these places:</p>
      <ul>${list.map((s) => `<li>${escapeHtml(s.to)}</li>`).join("")}</ul>
      ${envChosen.size && envPlans.some((v) => envChosen.has(v.name) && !v.same) ? `<p>User variables to set: ${escapeHtml(envPlans.filter((v) => envChosen.has(v.name) && !v.same).map((v) => v.name).join(", "))}.</p>` : ""}
      <p>The backup file is checked first. ${existing ? `${plural(existing, "place")} already exist${existing === 1 ? "s" : ""}: every file that differs is copied to a restore record before it is replaced. ` : ""}You can undo the whole restore afterwards.</p>`,
@@ -1007,36 +1072,72 @@ async function undoRestore(rec: { id: string; files: number; replaced: number; c
 async function refreshUndoLink(): Promise<RestoreRecord[]> {
   try {
     const list = await api.listRestores();
-    undoListButton.hidden = !list.some((r) => !r.undone && r.files > 0);
+    undoListButton.hidden = list.length === 0;
     return list;
   } catch {
     return [];
   }
 }
 
-async function showRestores(): Promise<void> {
-  const list = (await refreshUndoLink()).filter((r) => r.files > 0);
+function canUndo(r: RestoreRecord): boolean {
+  return !r.undone && (r.files > 0 || r.variables > 0);
+}
+
+async function renderRestoreList(): Promise<void> {
+  const list = await refreshUndoLink();
   const box = el("restore-list");
+  const total = list.reduce((n, r) => n + r.bytes, 0);
+  el("restores-total").textContent = list.length ? `${plural(list.length, "record")} · ${formatBytes(total)} in all` : "";
   box.innerHTML = list.length
     ? list
         .map(
-          (r, i) => `<div class="restore-item">
+          (r, i) => `<div class="restore-item" data-status="${escapeHtml(r.dir)}">
         <div><strong>${escapeHtml(r.createdLocal)}</strong> — from ${escapeHtml(r.sourceComputer)}
-          <small>${plural(r.files, "file")} written, ${formatCount(r.replaced)} replaced${r.variables ? `, ${plural(r.variables, "variable")}` : ""}${r.finished ? "" : " · stopped part way"} · ${escapeHtml(lastPart(r.backup))}</small></div>
-        <button type="button" class="secondary" data-undo="${i}" ${r.undone ? "disabled" : ""}>${r.undone ? "Undone" : "Undo"}</button>
+          <small>${plural(r.files, "file")} written, ${formatCount(r.replaced)} replaced${r.variables ? `, ${plural(r.variables, "variable")}` : ""}${r.finished ? "" : " · stopped part way"}${r.undone ? " · undone" : ""} · record ${formatBytes(r.bytes)}</small></div>
+        <button type="button" class="secondary" data-undo="${i}" ${canUndo(r) ? "" : "disabled"} data-status="Put back what this restore replaced">${r.undone ? "Undone" : "Undo"}</button>
+        <button type="button" class="secondary" data-remove="${i}" data-status="Move this record to the Recycle Bin to free ${escapeHtml(formatBytes(r.bytes))}">Remove…</button>
       </div>`,
         )
         .join("")
-    : `<div class="restore-item"><div class="muted">No restores yet.</div></div>`;
+    : `<div class="restore-item"><div class="muted">No restore records.</div></div>`;
   box.onclick = (e) => {
-    const b = (e.target as Element).closest<HTMLButtonElement>("button[data-undo]");
-    const rec = b && !b.disabled ? list[Number(b.dataset.undo)] : undefined;
-    if (!rec) return;
-    restoresDialog.close();
-    void undoRestore(rec);
+    const t = e.target as Element;
+    const u = t.closest<HTMLButtonElement>("button[data-undo]");
+    const rec = u && !u.disabled ? list[Number(u.dataset.undo)] : undefined;
+    if (rec) {
+      restoresDialog.close();
+      void undoRestore(rec);
+      return;
+    }
+    const rm = t.closest<HTMLButtonElement>("button[data-remove]");
+    const old = rm ? list[Number(rm.dataset.remove)] : undefined;
+    if (old) void removeRecord(old);
   };
+}
+
+async function removeRecord(r: RestoreRecord): Promise<void> {
+  const ok = await confirmBox(
+    "Remove this restore record?",
+    `<p>Restore of <b>${escapeHtml(r.createdLocal)}</b> from ${escapeHtml(r.sourceComputer)}: its record (${escapeHtml(formatBytes(r.bytes))}) is moved to the Recycle Bin.</p>
+     <p>The restored files on this PC stay as they are.${canUndo(r) ? " This restore can then no longer be undone, unless you put the record back from the Recycle Bin." : ""}</p>`,
+    "Move to Recycle Bin",
+    "Cancel",
+  );
+  if (!ok) return;
+  setStatus("Moving the record to the Recycle Bin…");
+  try {
+    await api.removeRestoreRecord(r.id);
+    setResting(`Record of ${r.createdLocal} moved to the Recycle Bin (${formatBytes(r.bytes)} freed)`);
+  } catch (e) {
+    setStatus(errorMessage(e));
+  }
+  if (restoresDialog.open) await renderRestoreList();
+}
+
+async function showRestores(): Promise<void> {
+  await renderRestoreList();
   hideMenu();
-  restoresDialog.showModal();
+  if (!restoresDialog.open) restoresDialog.showModal();
 }
 
 mapTable.addEventListener("change", (e) => {

@@ -437,3 +437,109 @@ fn history_folders_are_renamed_whether_claude_or_projects_is_the_source() {
     let (d, n) = map_rel(r"E:\Claude\Edita", "projects/E--x/y", &m);
     assert_eq!((d.as_str(), n), ("projects/E--x/y", None));
 }
+
+fn space_plan(sizes: &[(u32, &str, u64)], planned: u64, free: &[(&str, u64)]) -> RestorePlan {
+    let t = TempDir::new("space");
+    let old = old_pc(&t);
+    let mut header = verify::read_header(&old.backup).expect("header");
+    header.planned_bytes = planned;
+    RestorePlan {
+        header,
+        sources: sizes
+            .iter()
+            .map(|(i, to, bytes)| SourcePlan {
+                index: *i,
+                label: String::new(),
+                group: String::new(),
+                kind: SourceKind::Folder,
+                from: String::new(),
+                to: (*to).into(),
+                files: u64::from(*bytes > 0),
+                bytes: *bytes,
+                exists: false,
+                problem: String::new(),
+            })
+            .collect(),
+        new_home: String::new(),
+        sizes_known: sizes.iter().any(|s| s.2 > 0) || planned == 0,
+        free: free
+            .iter()
+            .map(|(d, f)| DriveFree {
+                drive: (*d).into(),
+                free: *f,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn low_space_is_reported_per_drive() {
+    const GB: u64 = 1_000_000_000;
+    let p = space_plan(
+        &[(0, r"C:\x", 3 * GB), (1, r"C:\y", GB), (2, r"D:\z", GB)],
+        5 * GB,
+        &[("C:", 2 * GB), ("D:", 10 * GB)],
+    );
+    let issues = space_problems(&p, &[0, 1, 2]);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].drive, "C:");
+    assert!(!issues[0].estimated);
+    assert!(issues[0].needed > 4 * GB);
+    // Without the big item it fits.
+    assert!(space_problems(&p, &[1, 2]).is_empty());
+}
+
+#[test]
+fn older_backups_without_sizes_get_an_estimate() {
+    const GB: u64 = 1_000_000_000;
+    let p = space_plan(
+        &[(0, r"C:\x", 0), (1, r"D:\y", 0)],
+        3 * GB,
+        &[("C:", 2 * GB), ("D:", 9 * GB)],
+    );
+    assert!(!p.sizes_known);
+    let issues = space_problems(&p, &[0, 1]);
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].estimated && issues[0].drive == "C:");
+    assert!(
+        issues[0].message.contains("may not be enough"),
+        "{}",
+        issues[0].message
+    );
+}
+
+#[test]
+fn record_list_reports_its_size() {
+    let t = TempDir::new("restore-size");
+    let old = old_pc(&t);
+    t.text(r"new\D\proj\data.bin", "older");
+    let r = run_restore(&t, &old, &AtomicBool::new(false));
+    let list = journal::list(&t.path().join("records"));
+    assert_eq!(list.len(), 1);
+    // journal.json plus the saved copy of data.bin.
+    assert!(list[0].bytes > 5, "{}", list[0].bytes);
+    assert_eq!(list[0].variables, 1);
+    assert!(journal::remove(&t.path().join("no-such-record")).is_err());
+    crate::scanner::registry::delete_tree(
+        crate::scanner::registry::HKEY_CURRENT_USER,
+        &env_key(&t),
+    );
+    drop(r);
+}
+
+/// Moves a small test folder to the Recycle Bin (run by hand; it leaves an
+/// entry named "cmu-recycle-test" in the bin).
+#[test]
+#[ignore]
+fn record_goes_to_the_recycle_bin() {
+    let t = TempDir::new("cmu-recycle-test");
+    let old = old_pc(&t);
+    let r = run_restore(&t, &old, &AtomicBool::new(false));
+    let dir = PathBuf::from(&r.journal_dir);
+    journal::remove(&dir).expect("remove");
+    assert!(!dir.exists());
+    crate::scanner::registry::delete_tree(
+        crate::scanner::registry::HKEY_CURRENT_USER,
+        &env_key(&t),
+    );
+}

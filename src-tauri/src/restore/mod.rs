@@ -75,7 +75,34 @@ pub struct RestorePlan {
     pub header: Header,
     pub sources: Vec<SourcePlan>,
     pub new_home: String,
+    /// Free space of this PC's drives (letter, bytes).
+    pub free: Vec<DriveFree>,
+    /// False for backups made before sizes were recorded per item.
+    pub sizes_known: bool,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveFree {
+    pub drive: String,
+    pub free: u64,
+}
+
+/// A drive that may be too full for the chosen items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceIssue {
+    pub drive: String,
+    pub needed: u64,
+    pub free: u64,
+    /// The backup does not record sizes per item; the whole backup size is
+    /// assumed for each drive.
+    pub estimated: bool,
+    pub message: String,
+}
+
+/// Room kept free on every drive besides the restored files.
+const SPACE_MARGIN: u64 = 256 << 20;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,11 +212,24 @@ pub fn plan(header: Header, rules: &[Rule], new_home: &str, drives: &[char]) -> 
                 problem,
             }
         })
+        .collect::<Vec<SourcePlan>>();
+    let sizes_known =
+        header.planned_bytes == 0 || sources.iter().any(|s| s.bytes > 0 || s.files > 0);
+    let free = drives
+        .iter()
+        .filter_map(|d| {
+            crate::backup::win::free_space(Path::new(&format!("{d}:\\"))).map(|free| DriveFree {
+                drive: format!("{d}:"),
+                free,
+            })
+        })
         .collect();
     RestorePlan {
         header,
         sources,
         new_home: clean(new_home),
+        free,
+        sizes_known,
     }
 }
 
@@ -201,28 +241,52 @@ pub fn this_pc_drives() -> Vec<char> {
         .collect()
 }
 
-/// Checks that every target drive has room for what goes there. Returns a
-/// message for each drive that is too full.
-pub fn space_problems(plan: &RestorePlan, chosen: &[u32]) -> Vec<String> {
-    let mut need: HashMap<char, u64> = HashMap::new();
+/// Drives that may not have room for the chosen items. When the backup
+/// has no sizes per item, the whole backup size is assumed for each target
+/// drive (an estimate that can be too high).
+pub fn space_problems(plan: &RestorePlan, chosen: &[u32]) -> Vec<SpaceIssue> {
+    let mut need: Vec<(char, u64)> = Vec::new();
     for s in plan.sources.iter().filter(|s| chosen.contains(&s.index)) {
-        if let Some(d) = drive_of(&s.to) {
-            *need.entry(d).or_default() += s.bytes;
+        let Some(d) = drive_of(&s.to) else { continue };
+        let bytes = if plan.sizes_known { s.bytes } else { 0 };
+        match need.iter_mut().find(|(x, _)| *x == d) {
+            Some((_, b)) => *b += bytes,
+            None => need.push((d, bytes)),
         }
     }
+    need.sort_unstable();
     let mut out = Vec::new();
-    let mut drives: Vec<_> = need.into_iter().collect();
-    drives.sort_unstable();
-    for (d, bytes) in drives {
-        let want = bytes + (64 << 20);
-        if let Some(free) = crate::backup::win::free_space(Path::new(&format!("{d}:\\")))
-            && free < want
-        {
-            out.push(format!(
-                "Drive {d}: has {} MB free; about {} MB is needed.",
-                free >> 20,
-                want >> 20
-            ));
+    for (d, bytes) in need {
+        let needed = if plan.sizes_known {
+            bytes
+        } else {
+            plan.header.planned_bytes
+        } + SPACE_MARGIN;
+        let Some(free) = plan
+            .free
+            .iter()
+            .find(|f| f.drive.starts_with(d))
+            .map(|f| f.free)
+        else {
+            continue;
+        };
+        if free < needed {
+            let gb = |b: u64| format!("{:.1} GB", b as f64 / f64::from(1u32 << 30));
+            out.push(SpaceIssue {
+                drive: format!("{d}:"),
+                needed,
+                free,
+                estimated: !plan.sizes_known,
+                message: if plan.sizes_known {
+                    format!("Drive {d}: has {} free; about {} is needed.", gb(free), gb(needed))
+                } else {
+                    format!(
+                        "Drive {d}: has {} free. This backup holds {} in all; there may not be enough room.",
+                        gb(free),
+                        gb(plan.header.planned_bytes)
+                    )
+                },
+            });
         }
     }
     out

@@ -458,6 +458,22 @@ async fn preview_restore(path: String, rules: Vec<Rule>) -> Result<RestorePlan, 
     .map_err(|e| AppError::Message(format!("Reading the backup failed: {e}")))?
 }
 
+/// Drives that may be too full for the chosen items.
+#[tauri::command]
+async fn check_space(
+    path: String,
+    rules: Vec<Rule>,
+    sources: Vec<u32>,
+) -> Result<Vec<restore::SpaceIssue>, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let header = backup::verify::read_header(&PathBuf::from(&path))?;
+        let plan = restore::plan(header, &rules, &this_home(), &restore::this_pc_drives());
+        Ok(restore::space_problems(&plan, &sources))
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("Checking free space failed: {e}")))?
+}
+
 /// Claude programs that are running now.
 #[tauri::command]
 async fn running_claude() -> Vec<String> {
@@ -498,7 +514,13 @@ async fn start_restore(
         {
             return Err(AppError::Message(format!("{}: {}", p.label, p.problem)));
         }
-        let space = restore::space_problems(&plan, &options.sources);
+        // Known sizes: refuse. Estimated (older backups): the screen
+        // warned and the user chose to go on.
+        let space: Vec<String> = restore::space_problems(&plan, &options.sources)
+            .into_iter()
+            .filter(|i| !i.estimated)
+            .map(|i| i.message)
+            .collect();
         if !space.is_empty() {
             return Err(AppError::Message(format!(
                 "Not enough free space. {}",
@@ -582,13 +604,33 @@ fn list_restores(app: AppHandle) -> Result<Vec<JournalSummary>, AppError> {
 /// Undoes an earlier restore (`id` from list_restores).
 #[tauri::command]
 async fn undo_restore(app: AppHandle, id: String) -> Result<UndoReport, AppError> {
-    if id.is_empty() || id.contains(['\\', '/', ':']) || id.contains("..") {
-        return Err(AppError::Message("Unknown restore.".into()));
-    }
-    let dir = restores_dir(&app)?.join(id);
+    let dir = record_dir(&app, &id)?;
     tauri::async_runtime::spawn_blocking(move || restore::journal::undo(&dir))
         .await
         .map_err(|e| AppError::Message(format!("The undo stopped unexpectedly: {e}")))?
+}
+
+/// The folder of an earlier restore; `id` must be a plain folder name.
+fn record_dir(app: &AppHandle, id: &str) -> Result<PathBuf, AppError> {
+    if id.is_empty() || id.contains(['\\', '/', ':']) || id.contains("..") {
+        return Err(AppError::Message("Unknown restore.".into()));
+    }
+    Ok(restores_dir(app)?.join(id))
+}
+
+/// Moves the record of an earlier restore to the Recycle Bin. That restore
+/// can then no longer be undone.
+#[tauri::command]
+async fn remove_restore_record(
+    app: AppHandle,
+    state: State<'_, BackupState>,
+    id: String,
+) -> Result<(), AppError> {
+    let dir = record_dir(&app, &id)?;
+    let _guard = start_backup_task(&state)?;
+    tauri::async_runtime::spawn_blocking(move || restore::journal::remove(&dir))
+        .await
+        .map_err(|e| AppError::Message(format!("Removing the record failed: {e}")))?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -619,12 +661,14 @@ pub fn run() {
             prepare_restore,
             preview_restore,
             running_claude,
+            check_space,
             start_restore,
             list_restores,
             check_prerequisites,
             install_prerequisite,
             plan_environment,
-            undo_restore
+            undo_restore,
+            remove_restore_record
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

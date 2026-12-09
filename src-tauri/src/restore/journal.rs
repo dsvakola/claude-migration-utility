@@ -60,6 +60,8 @@ pub struct JournalSummary {
     pub files: u64,
     pub replaced: u64,
     pub variables: u64,
+    /// Disk space the record uses (its saved copies and moved-aside files).
+    pub bytes: u64,
     pub finished: bool,
     pub undone: bool,
 }
@@ -112,10 +114,69 @@ impl Journal {
             files: self.entries.len() as u64,
             replaced: self.entries.iter().filter(|e| e.saved.is_some()).count() as u64,
             variables: self.env.len() as u64,
+            bytes: dir_size(dir),
             finished: self.finished,
             undone: self.undone,
         }
     }
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Moves a file or folder to the Recycle Bin. Windows asks first if it
+/// cannot be recycled (for example, too large for the bin).
+pub fn to_recycle_bin(path: &Path) -> Result<(), AppError> {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
+    use windows::core::PCWSTR;
+    // The list of paths ends with two null characters.
+    let from: Vec<u16> = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain([0, 0])
+        .collect();
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0) as u16,
+        ..Default::default()
+    };
+    // SAFETY: `from` is double-null-terminated and outlives the call.
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 {
+        return Err(AppError::Message(format!(
+            "\"{}\" could not be moved to the Recycle Bin (error {rc}).",
+            path.display()
+        )));
+    }
+    if op.fAnyOperationsAborted.as_bool() || path.exists() {
+        return Err(AppError::Message(
+            "Removing the restore record was stopped. Nothing was removed.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Moves a restore record to the Recycle Bin. After this, that restore can
+/// no longer be undone.
+pub fn remove(dir: &Path) -> Result<(), AppError> {
+    Journal::load(dir)?;
+    to_recycle_bin(dir)
 }
 
 /// Earlier restores, newest first.

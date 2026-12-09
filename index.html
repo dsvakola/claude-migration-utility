@@ -72,7 +72,7 @@
                       data-status="Check that a backup file is complete and undamaged, without restoring anything">Check a backup file…</button>
             </div>
             <button class="link-button" type="button" id="undo-list-button" hidden
-                    data-status="Undo an earlier restore: replaced files are put back">Undo a restore…</button>
+                    data-status="Undo an earlier restore, or remove old restore records to free space">Earlier restores…</button>
           </article>
         </section>
         <p class="note" data-status="Every restore can be undone from the start page">
@@ -139,6 +139,9 @@
         </div>
 
         <div class="restore-body">
+          <div class="banner warn" id="space-banner" hidden>
+            <span id="space-text"></span>
+          </div>
           <div class="banner warn" id="running-banner" hidden>
             <span id="running-text"></span>
             <button type="button" class="secondary" id="running-recheck" data-status="Look again for running Claude programs">Check again</button>
@@ -243,8 +246,9 @@
 
     <dialog class="confirm restores" id="restores-dialog" aria-labelledby="restores-title">
       <h2 id="restores-title">Earlier restores</h2>
-      <p class="muted">Undo puts back every file a restore replaced. Files it added are moved to the restore record folder, not deleted.</p>
+      <p class="muted">Undo puts back every file a restore replaced; files it added are moved to the restore record, not deleted. Remove moves an old record to the Recycle Bin to free space.</p>
       <div class="restore-list" id="restore-list"></div>
+      <p class="muted restores-total" id="restores-total"></p>
       <div class="confirm-actions">
         <button class="primary" type="button" id="restores-close">Close</button>
       </div>

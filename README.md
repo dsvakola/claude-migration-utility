@@ -6,7 +6,7 @@
 
 A portable Windows application that backs up the complete Claude environment of one PC into a single file and restores it on a clean Windows 10/11 PC, so that Claude Desktop, Claude Code, your projects, skills, standing instructions and settings work exactly as before.
 
-**Version:** 0.4.0 (scan, backup, restore, and installing missing programs)
+**Version:** 0.4.1 (scan, backup, restore, and installing missing programs)
 
 ## What it will move
 
@@ -27,7 +27,7 @@ Sign-in tokens and API keys are excluded by default. They can be included only i
 2. Click **Start restore…** and open the backup file. Under **Programs on this PC**, install what is missing (Claude Desktop, Claude Code, Node.js, Git …) with one click; winget downloads each program from its publisher.
 3. Check **Where things go**: the old user folder maps to your user folder, and each old drive to the same drive (or to `C:\Drive X` when this PC has no such drive). Every place can be changed.
 4. Tick what to restore, and the user variables to set (PATH entries are added, never removed). Click **Restore**: the backup file is checked completely before anything is written, and paths inside settings files and project history are updated to the new places.
-5. Every file that already exists and differs is first copied to a restore record. **Undo this restore** (or **Undo a restore…** on the start page) puts everything back; nothing is deleted.
+5. Every file that already exists and differs is first copied to a restore record. **Undo this restore** (or **Earlier restores…** on the start page) puts everything back; nothing is deleted. Old records can be moved to the Recycle Bin there to free space.
 
 ## Roadmap
 

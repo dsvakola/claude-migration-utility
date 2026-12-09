@@ -1329,3 +1329,12 @@ dialog.restores {
   color: var(--text);
   font-weight: 500;
 }
+
+.restores-total {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.restore-item button {
+  flex: none;
+}
